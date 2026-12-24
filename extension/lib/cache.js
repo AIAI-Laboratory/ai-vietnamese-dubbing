@@ -21,12 +21,16 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
   }
 
   /** Khoá cache */
-  function makeKey({ videoId, voice, planVersion, translationModel }) {
+  function makeKey({ videoId, voice, planVersion, translationPromptVersion, apiBaseUrl, translationModel, ttsModel, ttsSpeed }) {
     return JSON.stringify([
       videoId,
       voice || 'default',
       planVersion || 'v1',
+      translationPromptVersion || 'v1',
+      apiBaseUrl || '',
       translationModel || '',
+      ttsModel || '',
+      ttsSpeed || 1,
     ]);
   }
 

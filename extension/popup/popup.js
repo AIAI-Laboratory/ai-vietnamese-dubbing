@@ -1,4 +1,4 @@
-/** Popup icon extension — chỉnh playback, captions và voice; API Gemini nằm ở Options. */
+/** Popup icon extension — chỉnh playback, captions và voice; API settings nằm ở Options. */
 
 const DEFAULTS = {
   dubVolume: 1.0,
@@ -10,7 +10,7 @@ const DEFAULTS = {
   subtitleColor: 'white-black',
   subtitleOffsetX: 0,
   subtitleOffsetY: 0,
-  voice: '',
+  voice: 'alloy',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -20,7 +20,7 @@ async function getSettings() {
   return { ...DEFAULTS, ...(stored.settings || {}) };
 }
 
-/** Đọc bản hiện có, ghi đè đúng field trong `patch`, lưu lại nguyên object — giữ Gemini API key/giọng của options.js an toàn. */
+/** Đọc bản hiện có, ghi đè đúng field trong `patch`, lưu lại nguyên object — giữ API key/giọng của options.js an toàn. */
 async function saveFields(patch) {
   const stored = await chrome.storage.local.get('settings');
   const settings = { ...(stored.settings || {}), ...patch };
@@ -62,34 +62,9 @@ async function loadControls() {
   $('subtitlePosition').value = s.subtitlePosition;
   $('subtitleSize').value = s.subtitleSize;
   $('subtitleColor').value = s.subtitleColor;
-  await loadVoiceOptions(s);
-}
-
-async function loadVoiceOptions(settings) {
-  const select = $('popupVoice');
-  const status = $('popupVoiceStatus');
-  const res = await chrome.runtime.sendMessage({
-    type: 'FETCH_TTS_VOICES',
-    serverUrl: settings.serverUrl || 'http://127.0.0.1:18765',
-    serverApiKey: settings.serverApiKey || '',
-    timeoutMs: 15000,
-  }).catch((error) => ({ ok: false, error: error.message }));
-  if (!res.ok) {
-    select.innerHTML = '<option value="">Không tải được danh sách giọng</option>';
-    status.textContent = 'Lỗi: ' + res.error;
-    status.className = 'status-sm err';
-    return;
-  }
-  select.innerHTML = '<option value="">Mặc định của server</option>';
-  res.voices.forEach((voice) => {
-    const option = document.createElement('option');
-    option.value = voice.id;
-    option.textContent = voice.label || voice.id;
-    select.appendChild(option);
-  });
-  select.value = settings.voice || '';
-  status.textContent = `${res.voices.length} giọng sẵn sàng.`;
-  status.className = 'status-sm ok';
+  $('popupVoice').value = s.voice;
+  $('popupVoiceStatus').textContent = 'Nhập voice ID trong Cài đặt để đổi nhà cung cấp/giọng.';
+  $('popupVoiceStatus').className = 'status-sm';
 }
 
 async function savePopup() {
@@ -186,7 +161,7 @@ async function main() {
   const s = stored.settings || {};
 
   const missing = [];
-  if (!s.geminiApiKey) missing.push('Gemini API key');
+  if (!s.apiKey && !s.ttsApiKey) missing.push('Gateway API key');
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const onSupportedPage = tab && SUPPORTED_PAGE_RE.test(tab.url || '');
@@ -202,19 +177,7 @@ async function main() {
     statusEl.className = 'status ok';
   }
 
-  const server = await chrome.runtime.sendMessage({
-    type: 'CHECK_TTS_SERVER', serverUrl: s.serverUrl || 'http://127.0.0.1:18765', serverApiKey: s.serverApiKey || '',
-  }).catch(() => ({ ok: false }));
-  const d = (server.ok && server.data) || {};
-  const serverEl = document.createElement('div');
-  let text, ok;
-  if (!server.ok) { text = 'TTS server: chưa kết nối được — xem server/README.md'; ok = false; }
-  else if (d.status === 'loading') { text = 'TTS server: đang tải model, chờ chút...'; ok = false; }
-  else if (d.status === 'error') { text = 'TTS server: lỗi nạp model — ' + (d.error || '?'); ok = false; }
-  else { text = 'TTS server: sẵn sàng'; ok = true; }
-  serverEl.className = 'status ' + (ok ? 'ok' : 'err');
-  serverEl.textContent = text;
-  statusEl.after(serverEl);
+
 }
 
 main();

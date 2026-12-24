@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<title>Local AI Vietnamese Dubbing</title>
+<title>SynthDub</title>
 <!-- External, không inline — CSP mặc định của MV3 (script-src 'self') chặn
      mọi <script> viết thẳng trong HTML, dù cùng gói extension. -->
 <script src="../lib/theme.js"></script>
@@ -14,10 +14,9 @@
   <div class="header">
     <img class="sd-logo header-logo" src="../icons/synthdub-logo.svg" alt="">
     <span class="header-copy">
-      <strong>Local Dub</strong>
+      <strong>SynthDub</strong>
       <small>English → Vietnamese</small>
     </span>
-    <span class="sd-signal-bars header-signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
   </div>
 
   <div id="status" class="status">Đang kiểm tra...</div>
@@ -33,7 +32,7 @@
   <div class="p-section p-section-voice">
     <div class="p-field">
       <label for="popupVoice">Giọng đọc</label>
-      <select id="popupVoice"><option value="">Đang tải danh sách giọng...</option></select>
+      <input type="text" id="popupVoice" aria-label="Voice ID" placeholder="alloy">
     </div>
     <div id="popupVoiceStatus" class="status-sm"></div>
   </div>
@@ -82,7 +81,7 @@
 
   <button id="btnSavePopup" type="button" class="btn-primary">Lưu thay đổi</button>
   <div id="popupSaveStatus" class="status-sm" role="status" aria-live="polite"></div>
-  <button id="btnOptions" type="button" class="btn-secondary">Mở Cài đặt (API dịch &amp; giọng đọc)</button>
+  <button id="btnOptions" type="button" class="btn-secondary">Mở Cài đặt (API dịch &amp; TTS)</button>
   <div class="hint">Vào một bài giảng Coursera rồi bấm nút <b>Thuyết minh tiếng Việt</b> nổi trên video. Đổi ở đây áp dụng cho tab đang mở sau khi tải lại trang.</div>
 
   <script src="popup.js"></script>

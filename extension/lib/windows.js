@@ -38,10 +38,18 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     return win.duck.bytes[index] / 255;
   }
 
+  /** Tăng tốc vừa đủ để audio TTS lọt vào cửa sổ, không làm chậm câu ngắn. */
+  function fitRate(audioDuration, availableDuration, maxRate = 1.15) {
+    if (!Number.isFinite(audioDuration) || audioDuration <= 0
+      || !Number.isFinite(availableDuration) || availableDuration <= 0) return 1;
+    const cap = Number.isFinite(maxRate) && maxRate >= 1 ? maxRate : 1.15;
+    return Math.max(1, Math.min(cap, audioDuration / availableDuration));
+  }
+
   /** Vị trí phát trong cửa sổ ứng với một mốc thời gian của video. */
   function offsetIn(win, seconds) {
     return Math.max(0, seconds - win.startSec);
   }
 
-  DUB.windows = { pick, insert, decodeEnvelope, gainAt, offsetIn };
+  DUB.windows = { pick, insert, decodeEnvelope, gainAt, fitRate, offsetIn };
 })();

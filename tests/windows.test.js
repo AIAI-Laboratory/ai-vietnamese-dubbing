@@ -46,6 +46,14 @@ test('cửa sổ về sai thứ tự vẫn được xếp lại đúng', () => {
   assert.strictEqual(windows.pick(list, 40).id, 'b');
 });
 
+test('tăng tốc nhẹ audio dài để vừa cửa sổ, không làm chậm audio ngắn', () => {
+  assert.strictEqual(windows.fitRate(4.2, 4), 1.05);
+  assert.strictEqual(windows.fitRate(3, 4), 1);
+  assert.strictEqual(windows.fitRate(8, 4), 1.15, 'không vượt ngưỡng tăng tốc an toàn');
+  assert.strictEqual(windows.fitRate(NaN, 4), 1);
+  assert.strictEqual(windows.fitRate(4, 0), 1);
+});
+
 test('vị trí phát là thời điểm video trừ mốc bắt đầu cửa sổ', () => {
   assert.strictEqual(windows.offsetIn(LIST[1], 45), 9);
   assert.strictEqual(windows.offsetIn(LIST[0], 12.5), 12.5);

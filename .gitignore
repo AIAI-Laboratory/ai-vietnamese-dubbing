@@ -1,9 +1,5 @@
 node_modules/
-.env
-
-# Python (server/) — môi trường ảo + cache biên dịch, không commit.
-server/.venv/
-/.venv/
-server/models/
-__pycache__/
-*.pyc
+.env*
+*.log
+.DS_Store
+coverage/

@@ -1,12 +1,14 @@
-/** Trang Cài đặt — CHỈ cấu hình Gemini API và giọng đọc (TTS server + giọng + hiệu chỉnh đồng bộ). */
+/** Trang cài đặt LLM/TTS API dùng chung. */
 
 const DEFAULTS = {
-  geminiApiKey: "",
+  apiBaseUrl: "https://api.xah.io/v1",
+  apiKey: "",
+  translationModel: "deepseek-v4.1-flash",
   timeoutMs: 120000,
 
-  serverUrl: "http://127.0.0.1:18765",
-  serverApiKey: "",
-  voice: "",
+  ttsModel: "namth/grok-voice-latest",
+  voice: "alloy",
+  ttsSpeed: 1.2,
   supportedSites: { coursera: true, youtube: true },
 
   viSyllablesPerSec: 3.8,
@@ -50,51 +52,62 @@ document.querySelectorAll("#themeSwitch button").forEach((b) => {
 });
 applyTheme(currentThemeChoice());
 
-function currentGeminiConfig() {
-  return {
-    geminiApiKey: $("geminiApiKey").value.trim(),
-    timeoutMs: DEFAULTS.timeoutMs,
-  };
-}
-
-function isAllowedServerUrl(value) {
+function isAllowedApiBaseUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "::1"].includes(url.hostname));
-  } catch (error) {
-    return false;
-  }
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
 }
 
 let loadedSyllableRate = "";
+const VOICE_PRESETS = new Set(["alloy", "Ara", "Eve", "Leo", "Rex", "Sal"]);
+
+function selectVoiceId(value) {
+  const isPreset = VOICE_PRESETS.has(value);
+  $("voice").value = isPreset ? value : "__custom__";
+  $("customVoice").value = isPreset ? "" : value;
+  $("customVoiceWrap").hidden = isPreset;
+}
+
+function currentVoiceId() {
+  return $("voice").value === "__custom__" ? $("customVoice").value.trim() : $("voice").value;
+}
 
 async function load() {
   const stored = await chrome.storage.local.get("settings");
   const s = { ...DEFAULTS, ...(stored.settings || {}) };
   s.supportedSites = { ...DEFAULTS.supportedSites, ...(s.supportedSites || {}) };
+  if (!s.apiKey && s.ttsApiKey) s.apiKey = s.ttsApiKey;
+  if (s.translationModel === "gpt-4o-mini") s.translationModel = DEFAULTS.translationModel;
+  if (stored.settings?.ttsModelMigrationVersion !== 2) {
+    if (s.ttsModel === "dungcsnd113/grok-tts-4k" || s.ttsModel === "Speakvela/ElevenLabs-TTS") {
+      s.ttsModel = DEFAULTS.ttsModel;
+    }
+    s.ttsModelMigrationVersion = 2;
+  }
+  if (s.ttsSpeed === undefined) s.ttsSpeed = DEFAULTS.ttsSpeed;
   if (s.planVersion !== DEFAULTS.planVersion) {
     s.planVersion = DEFAULTS.planVersion;
     s.viSyllablesPerSec = DEFAULTS.viSyllablesPerSec;
-    if (s.voice === "vi") s.voice = "";
+    if (s.voice === "vi") s.voice = DEFAULTS.voice;
   }
-  if (!s.geminiApiKey) s.geminiApiKey = "";
-  delete s.apiBaseUrl;
-  delete s.apiKey;
+  if (!s.apiKey) s.apiKey = "";
+  delete s.geminiApiKey;
+  delete s.ttsApiKey;
+  delete s.ttsApiUrl;
+  delete s.serverUrl;
+  delete s.serverApiKey;
   delete s.model;
   delete s.reviewModel;
   delete s.sendSystemRole;
   await chrome.storage.local.set({ settings: s });
-  $("geminiApiKey").value = s.geminiApiKey;
-
-  $("serverUrl").value = s.serverUrl;
-  $("serverApiKey").value = s.serverApiKey || "";
-  if (s.voice) {
-    const opt = document.createElement("option");
-    opt.value = s.voice;
-    opt.textContent = s.voice;
-    $("voice").appendChild(opt);
-    $("voice").value = s.voice;
-  }
+  $("apiBaseUrl").value = s.apiBaseUrl;
+  $("apiKey").value = s.apiKey;
+  $("translationModel").value = s.translationModel;
+  $("ttsModel").value = s.ttsModel;
+  selectVoiceId(s.voice);
+  $("ttsSpeed").value = s.ttsSpeed;
+  updateTtsSpeedLabel();
 
   $("siteCoursera").checked = s.supportedSites.coursera !== false;
   $("siteYoutube").checked = s.supportedSites.youtube !== false;
@@ -102,25 +115,38 @@ async function load() {
   $("viSyllablesPerSec").value = s.viSyllablesPerSec;
   loadedSyllableRate = String(s.viSyllablesPerSec);
 
-  onCheckServer();
 }
 
 /** Đọc bản settings hiện có rồi chỉ ghi đè các trường trang này quản — không tự bịa nguyên object mới, sẽ xoá mất phần popup.js đang giữ (âm lượng, phụ đề, cache...). */
 async function save() {
-  const serverUrl = $("serverUrl").value.trim() || DEFAULTS.serverUrl;
-  if (!isAllowedServerUrl(serverUrl)) {
-    setStatus($("serverStatus"), "Server từ xa phải dùng HTTPS; HTTP chỉ được phép với localhost.", false);
+  const apiBaseUrl = $("apiBaseUrl").value.trim() || DEFAULTS.apiBaseUrl;
+  if (!isAllowedApiBaseUrl(apiBaseUrl)) {
+    setStatus($("apiStatus"), "API Base URL phải dùng HTTPS và không chứa query/credential.", false);
     return;
+  }
+  if (!currentVoiceId()) {
+    setStatus($("ttsApiStatus"), "Nhập Voice ID tùy chỉnh hoặc chọn preset.", false);
+    return;
+  }
+  const apiOrigin = new URL(apiBaseUrl).origin;
+  if (apiOrigin !== "https://api.xah.io") {
+    const granted = await chrome.permissions.request({ origins: [`${apiOrigin}/*`] });
+    if (!granted) {
+      setStatus($("apiStatus"), "Chưa cấp quyền gọi host API này.", false);
+      return;
+    }
   }
   const stored = await chrome.storage.local.get("settings");
   const settings = {
     ...(stored.settings || {}),
-    geminiApiKey: $("geminiApiKey").value.trim(),
+    apiBaseUrl,
+    apiKey: $("apiKey").value.trim(),
+    translationModel: $("translationModel").value.trim(),
     timeoutMs: DEFAULTS.timeoutMs,
 
-    serverUrl,
-    serverApiKey: $("serverApiKey").value.trim(),
-    voice: $("voice").value,
+    ttsModel: $("ttsModel").value.trim(),
+    voice: currentVoiceId(),
+    ttsSpeed: Number($("ttsSpeed").value),
     supportedSites: {
       coursera: $("siteCoursera").checked,
       youtube: $("siteYoutube").checked,
@@ -133,16 +159,20 @@ async function save() {
     settings.viSyllablesPerSec = +typedRate || DEFAULTS.viSyllablesPerSec;
     loadedSyllableRate = typedRate;
   }
-  delete settings.apiBaseUrl;
-  delete settings.apiKey;
+  delete settings.geminiApiKey;
+  delete settings.ttsApiKey;
+  delete settings.ttsApiUrl;
+  delete settings.serverUrl;
+  delete settings.serverApiKey;
   delete settings.model;
   delete settings.reviewModel;
   delete settings.sendSystemRole;
   await chrome.storage.local.set({ settings });
   $("saveStatus").textContent = "Đã lưu.";
-  $("saveStatus").className = "status ok";
+  $("saveStatus").className = "save-status ok";
   setTimeout(() => {
     $("saveStatus").textContent = "";
+    $("saveStatus").className = "save-status";
   }, 2500);
 }
 
@@ -153,107 +183,50 @@ function setStatus(el, text, ok) {
     (ok === true ? " ok" : ok === false ? " err" : "");
 }
 
-async function onTestGemini() {
-  const cfg = currentGeminiConfig();
-  if (!cfg.geminiApiKey) {
-    setStatus($("apiStatus"), "Chưa nhập Gemini API key.", false);
-    return;
-  }
+function currentApiConfig() {
+  return {
+    apiBaseUrl: $("apiBaseUrl").value.trim() || DEFAULTS.apiBaseUrl,
+    apiKey: $("apiKey").value.trim(),
+    translationModel: $("translationModel").value.trim(),
+    ttsModel: $("ttsModel").value.trim(),
+    voice: currentVoiceId(),
+    ttsSpeed: Number($("ttsSpeed").value),
+    timeoutMs: DEFAULTS.timeoutMs,
+  };
+}
+
+async function onTestLlmApi() {
   const status = $("apiStatus");
-  const button = $("btnTestGemini");
-  button.disabled = true;
-  setStatus(status, "Đang kiểm tra Gemini API key...", null);
-  try {
-    const res = await chrome.runtime.sendMessage({
-      type: "TEST_GEMINI",
-      config: cfg,
-    });
-    if (!res || !res.ok) {
-      setStatus(status, "Lỗi: " + ((res && res.error) || "Không nhận được phản hồi"), false);
-    } else {
-      setStatus(status, `Sẵn sàng — ${res.model}.`, true);
-    }
-  } catch (error) {
-    setStatus(status, "Lỗi mạng: " + (error.message || String(error)), false);
-  } finally {
-    button.disabled = false;
+  const config = currentApiConfig();
+  if (!config.apiKey) {
+    setStatus(status, "Chưa nhập API key.", false);
+    return;
   }
+  if (!isAllowedApiBaseUrl(config.apiBaseUrl)) {
+    setStatus(status, "API Base URL phải dùng HTTPS.", false);
+    return;
+  }
+  setStatus(status, "Đang kiểm tra LLM API (có thể tính phí)...", null);
+  const res = await chrome.runtime.sendMessage({ type: "TEST_LLM_API", config })
+    .catch((error) => ({ ok: false, error: error.message || String(error) }));
+  setStatus(status, res.ok ? `LLM API sẵn sàng — ${res.model}` : `Lỗi: ${res.error}`, res.ok);
 }
 
-async function onCheckServer() {
-  const status = $("serverStatus");
-  const serverUrl = $("serverUrl").value.trim() || DEFAULTS.serverUrl;
-  const serverApiKey = $("serverApiKey").value.trim();
-  if (!isAllowedServerUrl(serverUrl)) {
-    setStatus(status, "Server từ xa phải dùng HTTPS; HTTP chỉ được phép với localhost.", false);
+async function onTestTtsApi() {
+  const status = $("ttsApiStatus");
+  const config = currentApiConfig();
+  if (!config.voice) {
+    setStatus(status, "Chọn hoặc nhập Voice ID trước khi kiểm tra.", false);
     return;
   }
-  setStatus(status, "Đang kiểm tra...", true);
-  const res = await chrome.runtime.sendMessage({
-    type: "CHECK_TTS_SERVER",
-    serverUrl,
-    serverApiKey,
-  }).catch((error) => ({ ok: false, error: error.message || String(error) }));
-  if (!res.ok) {
-    const is401 = /HTTP 401/.test(res.error || "");
-    setStatus(
-      status,
-      is401
-        ? 'Sai hoặc thiếu API key — điền đúng giá trị API_KEY của server vào ô "API key" bên dưới rồi kiểm tra lại.'
-        : "Chưa kết nối được — server đã chạy chưa? (" +
-            (res.error || "không rõ lỗi") +
-            ") Xem server/README.md.",
-      false,
-    );
+  if (!config.apiKey) {
+    setStatus(status, "Chưa nhập API key.", false);
     return;
   }
-  const d = res.data || {};
-  if (d.status === "loading") {
-    setStatus(
-      status,
-      "Server đã chạy, đang tải model (lần đầu có thể mất vài chục phút) — chờ chút rồi bấm Kiểm tra lại.",
-      false,
-    );
-    return;
-  }
-  if (d.status === "error") {
-    setStatus(
-      status,
-      "Server báo lỗi khi nạp model: " + (d.error || "?"),
-      false,
-    );
-    return;
-  }
-  setStatus(status, `Sẵn sàng — model: ${d.model || "?"}`, true);
-}
-
-async function onLoadVoices() {
-  const status = $("serverStatus");
-  const serverUrl = $("serverUrl").value.trim() || DEFAULTS.serverUrl;
-  const serverApiKey = $("serverApiKey").value.trim();
-  setStatus(status, "Đang tải danh sách giọng...", true);
-  const res = await chrome.runtime.sendMessage({
-    type: "FETCH_TTS_VOICES",
-    serverUrl,
-    serverApiKey,
-    timeoutMs: 15000,
-  }).catch((error) => ({ ok: false, error: error.message || String(error) }));
-  if (!res.ok) {
-    setStatus(status, "Lỗi tải giọng: " + res.error, false);
-    return;
-  }
-
-  const sel = $("voice");
-  const prev = sel.value;
-  sel.innerHTML = "";
-  res.voices.forEach((v) => {
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = v.label || v.id;
-    sel.appendChild(opt);
-  });
-  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
-  setStatus(status, `Tìm thấy ${res.voices.length} giọng.`, true);
+  setStatus(status, "Đang gửi câu kiểm tra TTS (có thể tính phí)...", null);
+  const res = await chrome.runtime.sendMessage({ type: "TEST_TTS_API", config })
+    .catch((error) => ({ ok: false, error: error.message || String(error) }));
+  setStatus(status, res.ok ? `TTS API sẵn sàng — ${res.model}` : `Lỗi: ${res.error}`, res.ok);
 }
 
 const previewCache = new Map();
@@ -274,9 +247,14 @@ function playPreviewBase64(base64, mime) {
 
 async function onPreviewVoice() {
   const status = $("previewStatus");
-  const voice = $("voice").value;
-
-  const cached = previewCache.get(voice);
+  const config = currentApiConfig();
+  const voice = config.voice;
+  if (!voice) {
+    setStatus(status, "Chọn hoặc nhập Voice ID trước khi nghe thử.", false);
+    return;
+  }
+  const cacheKey = `${config.apiBaseUrl}|${config.ttsModel}|${voice}|${config.ttsSpeed}`;
+  const cached = previewCache.get(cacheKey);
   if (cached) {
     playPreviewBase64(cached.base64, cached.mime);
     setStatus(
@@ -287,31 +265,49 @@ async function onPreviewVoice() {
     return;
   }
 
-  const serverUrl = $("serverUrl").value.trim() || DEFAULTS.serverUrl;
-  const serverApiKey = $("serverApiKey").value.trim();
-  setStatus(status, "Đang tổng hợp câu mẫu...", true);
+  setStatus(status, "Đang gọi TTS API (có thể tính phí)...", true);
   const res = await chrome.runtime.sendMessage({
-    type: "TTS_PREVIEW_LOCAL",
-    serverUrl,
-    serverApiKey,
+    type: "TTS_PREVIEW_API",
     voice,
     timeoutMs: 30000,
-    text: "Xin chào, đây là giọng đọc thử cho video bài giảng tiếng Việt.",
+    text: "Hành vi của user hôm nay hơi... khó đoán: vừa mở dashboard, vừa bấm retry liên tục, rồi bảo “it works” — nhưng log vẫn đỏ.",
+    config,
   }).catch((error) => ({ ok: false, error: error.message || String(error) }));
   if (!res.ok) {
     setStatus(status, "Lỗi: " + res.error, false);
     return;
   }
 
-  previewCache.set(voice, { base64: res.base64, mime: res.mime });
+  previewCache.set(cacheKey, { base64: res.base64, mime: res.mime });
   playPreviewBase64(res.base64, res.mime);
   setStatus(status, "Xong — đang phát.", true);
 }
 
+function updateSettingsNavigation() {
+  const currentSection = window.location.hash || "#api";
+  document.querySelectorAll(".settings-nav a").forEach((link) => {
+    const active = link.getAttribute("href") === currentSection;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  });
+}
+
+window.addEventListener("hashchange", updateSettingsNavigation);
+updateSettingsNavigation();
+
+function updateTtsSpeedLabel() {
+  $("ttsSpeedValue").value = `${Number($("ttsSpeed").value).toFixed(2).replace(".", ",")}×`;
+}
+
+$("ttsSpeed").addEventListener("input", updateTtsSpeedLabel);
+$("voice").addEventListener("change", () => {
+  $("customVoiceWrap").hidden = $("voice").value !== "__custom__";
+});
+
 $("btnSave").addEventListener("click", save);
-$("btnTestGemini").addEventListener("click", onTestGemini);
-$("btnCheckServer").addEventListener("click", onCheckServer);
-$("btnLoadVoices").addEventListener("click", onLoadVoices);
+$("btnTestApi").addEventListener("click", onTestLlmApi);
+$("btnCheckTtsApi").addEventListener("click", onTestTtsApi);
 $("btnPreviewVoice").addEventListener("click", onPreviewVoice);
 
 load();

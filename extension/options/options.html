@@ -1,171 +1,165 @@
 <!doctype html>
 <html lang="vi">
 <head>
-<meta charset="utf-8">
-<title>Cài đặt — Local AI Vietnamese Dubbing</title>
-<!-- External, không inline — CSP mặc định của MV3 (script-src 'self') chặn
-     mọi <script> viết thẳng trong HTML, dù cùng gói extension. -->
-<script src="../lib/theme.js"></script>
-<link rel="stylesheet" href="../ui/tokens.css">
-<link rel="stylesheet" href="../ui/components.css">
-<link rel="stylesheet" href="options.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1728">
+  <title>Cài đặt — SynthDub</title>
+  <script src="../lib/theme.js"></script>
+  <link rel="stylesheet" href="../ui/tokens.css">
+  <link rel="stylesheet" href="../ui/components.css">
+  <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <!-- Sprite icon — nguồn Lucide (MIT, github.com/lucide-icons/lucide), lấy nguyên path gốc,
-       không tự vẽ lại. Dùng <use> để không lặp markup mỗi chỗ gọi. -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <defs>
-      <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>
-      </symbol>
-      <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>
-      </symbol>
-      <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>
-      </symbol>
-      <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>
-      </symbol>
-      <symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>
-      </symbol>
-      <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>
-      </symbol>
-      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M20 6 9 17l-5-5"/>
-      </symbol>
-      <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>
-      </symbol>
-      <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>
-      </symbol>
-      <symbol id="i-gauge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
-      </symbol>
-      <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
-      </symbol>
-      <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-      </symbol>
-      <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>
-      </symbol>
-    </defs>
-  </svg>
-
-  <div class="shell">
-    <main class="content">
-      <header class="content-head">
-        <div>
-          <div class="content-brand"><img class="sd-logo" src="../icons/synthdub-logo.svg" alt=""><span><strong>SynthDub</strong><small>Local Vietnamese dubbing</small></span></div>
-          <h1 id="contentTitle">Cài đặt</h1>
-          <p id="contentSub" class="content-sub">Dịch, server giọng đọc và đồng bộ — tất cả trên một trang.</p>
+  <div class="page-shell">
+    <header class="app-header">
+      <div class="brand-lockup">
+        <img class="brand-logo" src="../icons/synthdub-logo.svg" alt="">
+        <span class="brand-name">SynthDub</span>
+      </div>
+      <div class="header-actions">
+        <div class="theme-switch" id="themeSwitch" role="group" aria-label="Chủ đề giao diện">
+          <button type="button" data-theme-choice="light" aria-label="Giao diện sáng">Sáng</button>
+          <button type="button" data-theme-choice="dark" aria-label="Giao diện tối">Tối</button>
+          <button type="button" data-theme-choice="system" aria-label="Theo giao diện hệ thống">Hệ thống</button>
         </div>
-        <div class="content-head-actions">
-          <div class="theme-switch" id="themeSwitch" role="group" aria-label="Giao diện">
-            <button type="button" data-theme-choice="light" title="Sáng" aria-label="Giao diện sáng"><svg class="icon"><use href="#i-sun"/></svg></button>
-            <button type="button" data-theme-choice="dark" title="Tối" aria-label="Giao diện tối"><svg class="icon"><use href="#i-moon"/></svg></button>
-            <button type="button" data-theme-choice="system" title="Theo hệ thống" aria-label="Giao diện theo hệ thống"><svg class="icon"><use href="#i-monitor"/></svg></button>
-          </div>
-          <span id="saveStatus" class="status status-inline"></span>
-          <button id="btnSave" type="button" class="btn btn-primary">
-            <svg class="icon"><use href="#i-check"/></svg>Lưu cài đặt
-          </button>
-        </div>
-      </header>
+        <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
+        <button id="btnSave" type="button" class="button button-primary">Lưu cài đặt</button>
+      </div>
+    </header>
 
-      <section id="tab-translate" class="tab-panel active">
-        <div class="card">
-          <div class="card-head"><svg class="icon"><use href="#i-key"/></svg><h2>Kết nối</h2></div>
-          <div class="field">
-            <label for="geminiApiKey">Gemini API key</label>
-            <input type="password" id="geminiApiKey" placeholder="AIza..." autocomplete="off">
-          </div>
-          <div class="field">
-            <label>Model dịch</label>
-            <div class="readonly-value">Gemini 3.1 Flash-Lite</div>
-            <p class="field-hint">Dùng Gemini API chính thức. Chỉ cần API key; extension tự gọi generateContent với model Flash-Lite, tối ưu cho translation và số lượng request lớn.</p>
-          </div>
-          <div class="btn-row">
-            <button id="btnTestGemini" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-check"/></svg>Kiểm tra Gemini</button>
-          </div>
-          <div id="apiStatus" class="status" role="status" aria-live="polite"></div>
-        </div>
+    <div class="page-intro">
+      <h1>Cài đặt</h1>
+      <p>Quản lý kết nối, giọng đọc và nơi SynthDub hoạt động.</p>
+    </div>
 
-      </section>
+    <div class="workspace">
+      <nav class="settings-nav" aria-label="Mục cài đặt">
+        <a href="#api">Kết nối API</a>
+        <a href="#voice">Giọng đọc</a>
+        <a href="#timing">Đồng bộ</a>
+        <a href="#sites">Trang hỗ trợ</a>
+      </nav>
 
-      <section id="tab-voice" class="tab-panel">
-        <p class="tab-note">Server và VieNeu Nano chạy trên máy bạn; audio, video và bản dịch không được gửi tới dịch vụ giọng nói.
-          Xem hướng dẫn cài model trong <code>server/README.md</code>.</p>
-
-        <div class="card">
-          <div class="card-head"><svg class="icon"><use href="#i-server"/></svg><h2>Server</h2></div>
-          <div class="field">
-            <label for="serverUrl">Server URL</label>
-            <div class="field-row">
-              <input type="text" id="serverUrl" placeholder="http://127.0.0.1:18765">
-              <button id="btnCheckServer" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-refresh"/></svg>Kiểm tra</button>
+      <main class="settings-content">
+        <section id="api" class="settings-section" aria-labelledby="apiHeading">
+          <header class="section-heading">
+            <h2 id="apiHeading">Kết nối API</h2>
+            <p>LLM và TTS dùng chung Base URL cùng API key.</p>
+          </header>
+          <div class="section-body">
+            <div class="field-grid">
+              <div class="field field-wide">
+                <label for="apiBaseUrl">Base URL</label>
+                <input type="url" id="apiBaseUrl" name="apiBaseUrl" value="https://api.xah.io/v1" autocomplete="url" spellcheck="false">
+                <p class="field-hint">Phải dùng HTTPS. Ví dụ: <code>https://api.xah.io/v1</code></p>
+              </div>
+              <div class="field">
+                <label for="apiKey">API key dùng chung</label>
+                <input type="password" id="apiKey" name="apiKey" autocomplete="off" placeholder="Dán API key tại đây" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="translationModel">Model dịch & review</label>
+                <input type="text" id="translationModel" name="translationModel" value="deepseek-v4.1-flash" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <p class="privacy-note">API key được lưu trong Chrome storage. Phụ đề và bản dịch được gửi tới gateway đã cấu hình.</p>
+            <div class="action-line">
+              <button id="btnTestApi" type="button" class="button button-secondary">Kiểm tra LLM API</button>
+              <span id="apiStatus" class="inline-status" role="status" aria-live="polite"></span>
             </div>
           </div>
-          <div class="field">
-            <label for="serverApiKey">API key (bắt buộc — đúng giá trị API_KEY trong server/.env)</label>
-            <input type="password" id="serverApiKey" placeholder="Dán API key của server vào đây">
-          </div>
-          <div id="serverStatus" class="status status-lg"></div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head"><svg class="icon"><use href="#i-volume"/></svg><h2>Giọng</h2></div>
-          <div class="field">
-            <label for="voice">Giọng đọc</label>
-            <div class="field-row">
-              <select id="voice"><option value="">— bấm "Tải danh sách" —</option></select>
-              <button id="btnLoadVoices" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-download"/></svg>Tải danh sách</button>
-              <button id="btnPreviewVoice" type="button" class="btn btn-ghost"><svg class="icon"><use href="#i-play"/></svg>Nghe thử</button>
+        <section id="voice" class="settings-section" aria-labelledby="voiceHeading">
+          <header class="section-heading">
+            <h2 id="voiceHeading">Giọng đọc</h2>
+            <p>Chọn model TTS và voice cho bản lồng tiếng.</p>
+          </header>
+          <div class="section-body">
+            <div class="field-grid voice-fields">
+              <div class="field">
+                <label for="ttsModel">Model TTS</label>
+                <input type="text" id="ttsModel" name="ttsModel" list="ttsModelPresets" value="namth/grok-voice-latest" autocomplete="off" spellcheck="false">
+                <datalist id="ttsModelPresets">
+                  <option value="dungcsnd113/grok-tts-4k"></option>
+                  <option value="namth/grok-voice-latest"></option>
+                  <option value="Speakvela/ElevenLabs-TTS"></option>
+                </datalist>
+              </div>
+              <div class="field">
+                <label for="voice">Voice</label>
+                <div class="input-action">
+                  <select id="voice" name="voice">
+                    <option value="alloy">alloy</option>
+                    <option value="Ara">Ara</option>
+                    <option value="Eve">Eve</option>
+                    <option value="Leo">Leo</option>
+                    <option value="Rex">Rex</option>
+                    <option value="Sal">Sal</option>
+                    <option value="__custom__">Voice ID tùy chỉnh…</option>
+                  </select>
+                  <button id="btnPreviewVoice" type="button" class="button button-secondary">Nghe thử</button>
+                </div>
+                <div id="customVoiceWrap" class="custom-voice-wrap" hidden>
+                  <label for="customVoice">Voice ID tùy chỉnh</label>
+                  <input type="text" id="customVoice" autocomplete="off" spellcheck="false" placeholder="Nhập Voice ID của model">
+                </div>
+              </div>
+              <div class="field speed-field">
+                <label for="ttsSpeed">Tốc độ đọc <output id="ttsSpeedValue" for="ttsSpeed">1,20×</output></label>
+                <input type="range" id="ttsSpeed" name="ttsSpeed" value="1.2" min="0.7" max="1.5" step="0.05">
+                <p class="field-hint">TTS nhanh hơn mặc định; chỉnh lại nếu giọng nghe gấp.</p>
+              </div>
+            </div>
+            <p class="field-hint voice-hint">CKEY chưa công bố Voice ID riêng cho tiếng Việt. Có thể thử Ara, Eve, Leo, Rex, Sal trên Grok; với `namth/grok-voice-latest` và Speakvela, ngôn ngữ `vi` được gửi tự động.</p>
+            <div class="action-line">
+              <button id="btnCheckTtsApi" type="button" class="button button-secondary">Kiểm tra TTS API</button>
+              <span id="ttsApiStatus" class="inline-status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="preview-row">
+              <span id="previewStatus" class="inline-status" role="status" aria-live="polite"></span>
+              <audio id="previewAudio" controls hidden></audio>
             </div>
           </div>
-          <div id="previewStatus" class="status"></div>
-          <audio id="previewAudio" hidden></audio>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head"><svg class="icon"><use href="#i-gauge"/></svg><h2>Đồng bộ</h2></div>
-          <div class="field field-compact">
-            <label for="viSyllablesPerSec">Âm tiết / giây</label>
-            <input type="number" id="viSyllablesPerSec" min="1" max="8" step="0.01">
+        <section id="timing" class="settings-section" aria-labelledby="timingHeading">
+          <header class="section-heading">
+            <h2 id="timingHeading">Đồng bộ</h2>
+            <p>Điều chỉnh độ dài câu dịch theo tốc độ giọng đọc.</p>
+          </header>
+          <div class="section-body timing-body">
+            <div class="field rate-field">
+              <label for="viSyllablesPerSec">Âm tiết mỗi giây</label>
+              <div class="rate-control">
+                <input type="number" id="viSyllablesPerSec" name="viSyllablesPerSec" value="3.8" min="1" max="8" step="0.01" inputmode="decimal">
+                <span>âm tiết/giây</span>
+              </div>
+              <p class="field-hint">Mặc định 3,8. Tăng nếu giọng đọc thực tế nhanh hơn; giảm nếu đọc chậm hơn.</p>
+            </div>
           </div>
-          <p class="field-hint">
-            Tốc độ đọc tiếng Việt tham chiếu — quyết định câu dịch dài bao nhiêu thì vừa khung hình.
-            Baseline là 3.8, đo trên giọng VieNeu mặc định. Sau mỗi lần lồng tiếng,
-            số này tự hiệu chỉnh theo tốc độ đọc thật của giọng đang dùng, nên
-            thường không cần sửa tay.
-          </p>
-        </div>
+        </section>
 
-        <div class="card support-card">
-          <div class="card-head"><svg class="icon"><use href="#i-globe"/></svg><h2>Trang hỗ trợ</h2></div>
-          <p class="field-hint support-lead">Chọn nơi extension được phép hiện nút thuyết minh. Bỏ tick để tắt trang đó; tải lại tab video sau khi lưu.</p>
-          <div class="site-list">
-            <label class="site-toggle" for="siteCoursera">
-              <span class="site-mark">C</span>
-              <span class="site-copy"><strong>Coursera</strong><small>www.coursera.org</small></span>
-              <input type="checkbox" id="siteCoursera">
-              <span class="site-check" aria-hidden="true"></span>
+        <section id="sites" class="settings-section" aria-labelledby="sitesHeading">
+          <header class="section-heading">
+            <h2 id="sitesHeading">Trang hỗ trợ</h2>
+            <p>Chọn nơi nút thuyết minh được hiển thị.</p>
+          </header>
+          <div class="section-body site-list">
+            <label class="site-row" for="siteCoursera">
+              <span class="site-details"><strong>Coursera</strong><small>www.coursera.org</small></span>
+              <input type="checkbox" id="siteCoursera" name="siteCoursera" checked>
             </label>
-            <label class="site-toggle" for="siteYoutube">
-              <span class="site-mark site-mark-youtube">▶</span>
-              <span class="site-copy"><strong>YouTube</strong><small>www.youtube.com</small></span>
-              <input type="checkbox" id="siteYoutube">
-              <span class="site-check" aria-hidden="true"></span>
+            <label class="site-row" for="siteYoutube">
+              <span class="site-details"><strong>YouTube</strong><small>www.youtube.com</small></span>
+              <input type="checkbox" id="siteYoutube" name="siteYoutube" checked>
             </label>
+            <p class="field-hint site-hint">Tải lại tab video sau khi thay đổi lựa chọn.</p>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+      </main>
+    </div>
   </div>
 
   <script src="../lib/config.js"></script>

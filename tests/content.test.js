@@ -143,9 +143,8 @@ function loadContentScript({ supportedSites } = {}) {
       id: 'test-extension',
       async sendMessage(msg) {
         if (msg.type === 'GET_CONTENT_SETTINGS') {
-          return { ok: true, settings: { serverUrl: 'http://127.0.0.1:18765', voice: '', dubVolume: 1, bedVolume: 1, viSyllablesPerSec: 3.8, planVersion: 'gemini-v2', subtitlesOn: false, subtitlesEnOn: true, supportedSites } };
+          return { ok: true, settings: { voice: 'alloy', dubVolume: 1, bedVolume: 1, viSyllablesPerSec: 3.8, planVersion: 'shared-api-gateway-v3', subtitlesOn: false, subtitlesEnOn: true, supportedSites } };
         }
-        if (msg.type === 'FETCH_TTS_VOICES') return { ok: true, voices: [{ id: 'diem_trinh', label: 'Diễm Trinh' }] };
         return { ok: true };
       },
       connect() {
@@ -256,6 +255,23 @@ test('cửa sổ đầu về là dựng được audio và chuyển sang trạng
   assert.match(audios[0].src, /^blob:/, 'audio phải trỏ vào blob đã tạo');
 });
 
+test('audio dài tự tăng tốc vừa phải để khớp cửa sổ phát', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 4, { plan: PLAN, subtitles: SUBTITLES }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const audio = harness.created.find((el) => el.tagName === 'AUDIO');
+  assert.ok(audio);
+  audio.duration = 4.2;
+  audio.listeners.loadedmetadata[0]();
+  assert.strictEqual(audio.playbackRate, 1.05);
+
+  harness.video.currentTime = 2;
+  harness.video.listeners.seeked[0]();
+  assert.strictEqual(audio.currentTime, 2.1, 'seek drift phải tính theo tốc độ fit của audio');
+});
+
 test('cửa sổ sau về thì thêm thẻ audio, không dựng lại từ đầu', async () => {
   const harness = loadContentScript();
   const port = await startJob(harness);
@@ -295,7 +311,7 @@ test('DONE không kèm audio nói rõ là lệch phiên bản, không đứng im
   port.__deliver({ type: 'DONE', plan: PLAN, subtitles: SUBTITLES, windows: [] });
   await new Promise((r) => setTimeout(r, 10));
 
-  assert.match(panelText(harness), /lệch phiên bản|không có audio/);
+  assert.match(panelText(harness), /TTS API không trả audio/);
 });
 
 test('job lỗi hiện thông báo thay vì im lặng', async () => {

@@ -5,8 +5,7 @@
   const PROTOCOL_VERSION = 2;
   console.log(`[LDUB] content script v${PROTOCOL_VERSION} đã nạp`);
 
-  const ICON_MIC =
-    '<svg class="ldub-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></svg>';
+  const ICON_MIC = '<svg class="ldub-icon" viewBox="0 0 48 48" aria-hidden="true"><rect x="2" y="2" width="44" height="44" rx="12" fill="#172747"/><path d="M15 10h18a6 6 0 0 1 6 6v9a6 6 0 0 1-6 6h-8l-9 7v-7h-1a6 6 0 0 1-6-6v-9a6 6 0 0 1 6-6Z" fill="#f4f7fb"/><rect x="15" y="19" width="3" height="7" rx="1.5" fill="#1b4f9c"/><rect x="20" y="15" width="3" height="15" rx="1.5" fill="#1b4f9c"/><rect x="25" y="18" width="3" height="9" rx="1.5" fill="#58c7d8"/><rect x="30" y="15" width="3" height="15" rx="1.5" fill="#1b4f9c"/></svg>';
   const ICON_PLAY =
     '<svg class="ldub-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></svg>';
 
@@ -20,9 +19,11 @@
     subtitleOffsetY: 0,
     dubVolume: 1.0,
     bedVolume: 1.0,
-    serverUrl: "http://127.0.0.1:18765",
-    serverApiKey: "",
-    voice: "",
+    voice: "alloy",
+    apiBaseUrl: "https://api.xah.io/v1",
+    translationModel: "deepseek-v4.1-flash",
+    ttsModel: "namth/grok-voice-latest",
+    ttsSpeed: 1.2,
     supportedSites: { coursera: true, youtube: true },
     viSyllablesPerSec: 3.8,
     planVersion: DUB.config.planVersion,
@@ -50,7 +51,6 @@
   let syncAbort = null;
   let mode = "dubbed";
   let settings = { ...DEFAULT_SETTINGS };
-  let voicesCache = null;
   let truncatedIds = new Set();
   let jobRunning = false;
   let heldForSynthesis = false;
@@ -147,7 +147,11 @@
       videoId,
       voice,
       planVersion: settings.planVersion,
-      translationModel: "gemini-3.1-flash-lite",
+      translationPromptVersion: DUB.config.translationPromptVersion,
+      apiBaseUrl: settings.apiBaseUrl,
+      translationModel: settings.translationModel,
+      ttsModel: settings.ttsModel,
+      ttsSpeed: settings.ttsSpeed,
     };
   }
 
@@ -309,7 +313,7 @@
     overlay.className = "ldub-overlay";
     overlay.innerHTML = `
       <div class="ldub-panel" hidden>
-        <div class="ldub-panel-title">Local AI Vietnamese Dubbing</div>
+        <div class="ldub-panel-title">${ICON_MIC}<span>SynthDub</span></div>
         <div class="ldub-progress"><div class="ldub-progress-bar"></div></div>
         <div class="ldub-note">Sẵn sàng.</div>
       </div>
@@ -719,8 +723,7 @@
     if (!hasWindows && !msg.audioBase64) {
       setPanel(
         0,
-        "Server trả về job xong nhưng không có audio. Nhiều khả năng extension "
-          + "và server lệch phiên bản — tải lại extension rồi F5 trang.",
+        "TTS API không trả audio. Kiểm tra model/voice/API trong Cài đặt rồi thử lại.",
         true,
       );
       currentState = "error";
@@ -753,24 +756,45 @@
 
   function addWindow(win) {
     const el = document.createElement("audio");
+    const entry = {
+      startSec: Number(win.startSec) || 0,
+      endSec: typeof win.endSec === "number" ? win.endSec : Infinity,
+      el,
+      fitRate: 1,
+      duck: DUB.windows.decodeEnvelope(win.duckEnvelope),
+    };
     el.className = "ldub-audio";
     el.preload = "auto";
-    el.src = trackedObjectUrl(base64ToBlob(win.base64, win.mime || "audio/opus"));
     el.style.display = "none";
+    el.addEventListener("loadedmetadata", () => {
+      entry.fitRate = DUB.windows.fitRate(
+        el.duration,
+        entry.endSec - entry.startSec,
+      );
+      if (activeWindow === entry) {
+        syncActiveTime();
+        applyWindowPlaybackRate(entry);
+      }
+    }, { once: true });
     try {
       el.preservesPitch = true;
       el.mozPreservesPitch = true;
       el.webkitPreservesPitch = true;
     } catch (e) {
     }
+    el.src = trackedObjectUrl(base64ToBlob(win.base64, win.mime || "audio/opus"));
     document.body.appendChild(el);
+    DUB.windows.insert(audioWindows, entry);
+  }
 
-    DUB.windows.insert(audioWindows, {
-      startSec: Number(win.startSec) || 0,
-      endSec: typeof win.endSec === "number" ? win.endSec : Infinity,
-      el,
-      duck: DUB.windows.decodeEnvelope(win.duckEnvelope),
-    });
+  function windowPlaybackRate(win) {
+    const videoRate = video && Number.isFinite(video.playbackRate) ? video.playbackRate : 1;
+    const fitRate = win && Number.isFinite(win.fitRate) ? win.fitRate : 1;
+    return videoRate * fitRate;
+  }
+
+  function applyWindowPlaybackRate(win) {
+    if (win && win.el) win.el.playbackRate = windowPlaybackRate(win);
   }
 
   function windowAt(seconds) {
@@ -783,16 +807,21 @@
     if (activeWindow) activeWindow.el.pause();
     activeWindow = next;
     if (!activeWindow) return;
-    activeWindow.el.playbackRate = video.playbackRate;
+    applyWindowPlaybackRate(activeWindow);
     activeWindow.el.volume = mode === "original" ? 0 : (settings.dubVolume ?? 1);
     syncActiveTime();
     if (!video.paused && mode !== "original") activeWindow.el.play().catch(() => {});
   }
 
+  function playbackOffsetIn(win, seconds) {
+    const fitRate = win && Number.isFinite(win.fitRate) ? win.fitRate : 1;
+    return DUB.windows.offsetIn(win, seconds) * fitRate;
+  }
+
   function syncActiveTime() {
     if (!activeWindow || !video) return;
     try {
-      activeWindow.el.currentTime = DUB.windows.offsetIn(activeWindow, video.currentTime);
+      activeWindow.el.currentTime = playbackOffsetIn(activeWindow, video.currentTime);
     } catch (e) {
     }
   }
@@ -806,7 +835,9 @@
   }
 
   function bedGainAt(seconds) {
-    return DUB.windows.gainAt(activeWindow || windowAt(seconds), seconds);
+    const win = activeWindow || windowAt(seconds);
+    if (win && !win.duck) return 0.1;
+    return win ? DUB.windows.gainAt(win, seconds) : 1;
   }
 
   function applyBedVolume() {
@@ -832,7 +863,7 @@
     }
   }
 
-  /** Server cắt bớt câu nào không nhét vừa khe thì báo lại qua overflowSegmentIds. */
+  /** Báo các câu bị cắt nếu audio không vừa khe timeline. */
   function reportTruncatedSentences(record) {
     const cut = Array.isArray(record.overflowSegmentIds) ? record.overflowSegmentIds : [];
     truncatedIds = new Set(cut);
@@ -884,7 +915,7 @@
     on(video, "play", resumeIfPlaying);
     on(video, "pause", pauseAllWindows);
     on(video, "ratechange", () => {
-      if (activeWindow) activeWindow.el.playbackRate = video.playbackRate;
+      if (activeWindow) applyWindowPlaybackRate(activeWindow);
     });
 
     on(video, "seeking", pauseAllWindows);
@@ -907,6 +938,7 @@
   function tickSync() {
     if (!video || !audioWindows.length) return;
     updateSubtitle();
+    applyBedVolume();
     if (video.paused || video.seeking || mode === "original") return;
 
     const wanted = windowAt(video.currentTime);
@@ -918,12 +950,12 @@
 
     const el = activeWindow.el;
     if (el.paused) {
-      el.play().catch(() => {});
+      if (!el.ended) el.play().catch(() => {});
       return;
     }
 
-    const drift = DUB.windows.offsetIn(activeWindow, video.currentTime) - el.currentTime;
-    const base = video.playbackRate;
+    const drift = playbackOffsetIn(activeWindow, video.currentTime) - el.currentTime;
+    const base = windowPlaybackRate(activeWindow);
 
     if (Math.abs(drift) > SYNC_HARD_SEC) {
       syncActiveTime();
@@ -1036,7 +1068,7 @@
     hint.textContent = "Đang tổng hợp câu mẫu...";
     try {
       const res = await chrome.runtime.sendMessage({
-        type: "TTS_PREVIEW_LOCAL",
+        type: "TTS_PREVIEW_API",
         voice,
         timeoutMs: 30000,
         text: "Xin chào, đây là giọng đọc thử cho video bài giảng tiếng Việt.",
@@ -1055,40 +1087,17 @@
     }
   }
 
-  /** Danh sách giọng lấy động từ TTS server (GET /api/voices) — không đoán tên. */
+  /** Voice ID được cấu hình ở Options vì gateway không có endpoint liệt kê giọng chuẩn chung. */
   async function populateVoiceSelect() {
     const sel = controlsEl.querySelector(".ldub-voice");
     const hint = controlsEl.querySelector(".ldub-hint");
-    if (!voicesCache) {
-      sel.innerHTML = "<option>Đang tải danh sách giọng...</option>";
-      sel.disabled = true;
-      const res = await chrome.runtime.sendMessage({
-        type: "FETCH_TTS_VOICES",
-        timeoutMs: 15000,
-      });
-      if (!res.ok) {
-        sel.innerHTML = "<option>Không tải được danh sách giọng</option>";
-        hint.textContent = "Lỗi: " + res.error;
-        return;
-      }
-      voicesCache = res.voices;
-    }
-    sel.disabled = false;
     sel.innerHTML = "";
-    voicesCache.forEach((v) => {
-      const opt = document.createElement("option");
-      opt.value = v.id;
-      opt.textContent = v.label || v.id;
-      sel.appendChild(opt);
-    });
-    if (settings.voice && voicesCache.some((v) => v.id === settings.voice))
-      sel.value = settings.voice;
-    else if (sel.options.length) {
-      settings.voice = sel.value;
-      saveSettings({ voice: settings.voice });
-    }
-    hint.textContent =
-      "Đổi giọng sẽ tổng hợp lại (không tốn lượt gọi API dịch).";
+    const option = document.createElement("option");
+    option.value = settings.voice || "alloy";
+    option.textContent = option.value;
+    sel.appendChild(option);
+    sel.disabled = true;
+    hint.textContent = "Đổi voice ID trong Cài đặt extension; đổi giọng chỉ gọi lại TTS API.";
   }
 
   function toggleControls() {
@@ -1119,13 +1128,8 @@
       return;
     }
     for (const win of audioWindows) win.el.volume = settings.dubVolume ?? 1;
-    if (hasDuckEnvelope() && (settings.bedVolume ?? 1) > 0) {
-      applyBedVolume();
-      startDucking();
-    } else {
-      stopDucking();
-      video.muted = true;
-    }
+    applyBedVolume();
+    startDucking();
   }
 
   async function onVoiceChange(voice) {

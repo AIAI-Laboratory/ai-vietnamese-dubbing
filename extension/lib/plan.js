@@ -137,13 +137,17 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       .map((s, i) => {
         const slot = +(s.end - s.start).toFixed(3);
         const nextStart = i + 1 < sentences.length ? sentences[i + 1].start : duration;
-        const usable = Math.max(slot, nextStart - BORROW_GAP_SEC - s.start);
+        const windowEnd = nextStart > s.end
+          ? Math.max(s.end, nextStart - BORROW_GAP_SEC)
+          : Math.max(s.start, nextStart);
+        const usable = Math.max(0, windowEnd - s.start);
         const max = Math.max(1, Math.floor(usable * rate * stretchMax));
         const target = Math.round(slot * rate);
         return {
           id: i + 1,
           start: Math.min(duration, +s.start.toFixed(3)),
           end: Math.min(duration, +s.end.toFixed(3)),
+          windowEnd: Math.min(duration, +windowEnd.toFixed(3)),
           slot,
           usableSlot: +usable.toFixed(3),
           anchorExact: s.anchorExact,
@@ -163,7 +167,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
         stretchMin: STRETCH_MIN,
         stretchMax,
         note: rate === DEFAULT_RATE
-          ? 'baseline VieNeu Nano — hiệu chỉnh lại trong Cài đặt sau khi chạy thử'
+          ? 'baseline TTS API — hiệu chỉnh lại trong Cài đặt sau khi chạy thử'
           : 'đã hiệu chỉnh theo Cài đặt',
       },
       stats: {
@@ -275,8 +279,20 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     return { subject, terms };
   }
 
-  function buildTranslateSystemPrompt(rate, terminology) {
+  function buildTranslateSystemPrompt(rate, terminology, options) {
     terminology = terminology || {};
+    const compaction = Boolean(options && options.compaction);
+    const durationGuidance = compaction
+      ? [
+        'Đây là bước rút gọn cuối cho các câu đang dài hơn giới hạn tối đa.',
+        'Đưa câu xuống dưới giới hạn tối đa bằng cách diễn đạt ngắn gọn theo tiếng Việt tự nhiên.',
+        'Không bỏ phủ định, điều kiện, số liệu, đối tượng hoặc ý chính; không thay câu tự nhiên bằng calque để ép đủ số.',
+      ]
+      : [
+        'Mỗi câu có mục tiêu âm tiết để giữ nhịp lồng tiếng; hãy cố gắng đạt bằng cách diễn đạt gọn tự nhiên.',
+        'Hạn mức là mục tiêu ở lượt dịch đầu, không phải lý do để bám từng từ hoặc làm câu gượng.',
+        'Nếu không thể vừa đúng nghĩa, tự nhiên vừa đủ hạn mức, hãy giữ câu đầy đủ và tự nhiên; bước rút gọn riêng sẽ xử lý.',
+      ];
     const courseTerms = Array.isArray(terminology.terms) ? terminology.terms : [];
     const courseGlossaryLines = courseTerms.length
       ? courseTerms.map((term) => '  ' + term.source + ' [' + term.action + '] -> ' + term.target).join('\n')
@@ -301,17 +317,18 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       '- Chỉ giữ tiếng Anh cho tên riêng, tên sản phẩm, định danh code, viết tắt, và thuật ngữ lõi mà giảng viên Việt gần như luôn nói bằng tiếng Anh.',
       '- Cố gắng không quá hai cụm tiếng Anh trong một câu. Nếu câu đang lẫn nhiều hơn thế, dịch bớt những cụm có cách gọi Việt rõ ràng.',
       '- Không dịch đen nhãn kỹ thuật mang tính ẩn dụ, idiom hay tên pattern: chỗ nào dịch ra sai nghĩa thì giữ nguyên tiếng Anh.',
-      '- Dịch theo ý trọn vẹn của câu, không bám từng từ và không dùng văn phong máy dịch.',
+      '- Dịch theo ý trọn vẹn, không giữ trật tự từ hay khung ngữ pháp tiếng Anh; chủ động đảo/recast câu theo cách người Việt thường nói.',
+      '- Dịch idiom và phrasal verb theo nghĩa toàn cụm, xét chủ thể và ngữ cảnh; không ghép nghĩa từng từ. Ví dụ: “the approach can break down” -> “cách tiếp cận có thể gặp trục trặc/không còn hiệu quả”, không dịch máy móc thành “có thể hỏng”.',
+      '- Thầm đọc câu dịch như lời giảng. Nếu nghe như văn dịch, thừa đại từ hoặc dùng kết hợp từ người Việt không nói, hãy viết lại trước khi trả JSON.',
       '',
       'GLOSSARY TỰ ĐỘNG CỦA BÀI:',
       courseGlossaryLines,
       '',
       'GIỚI HẠN THỜI LƯỢNG:',
-      'Mỗi câu có một hạn mức âm tiết. Bản dịch KHÔNG ĐƯỢC vượt hạn mức đó.',
       'Tốc độ tham chiếu là ' + rate + ' âm tiết/giây.',
       'Âm tiết đếm theo tiếng cách nhau bằng khoảng trắng; thuật ngữ tiếng Anh giữ',
       'nguyên tính theo số âm tiết khi đọc lên (roughly ceil(độ_dài/3)).',
-      'Rút gọn cách diễn đạt, nhưng KHÔNG được bỏ phủ định, điều kiện, số liệu hoặc ý chính để vừa hạn mức.',
+      ...durationGuidance,
       'Cắt cụm độn quen thuộc của dịch máy: "Đó là lý do tại sao" thành "Vì thế",',
       '"Điều này có nghĩa là" thành "Tức là"; bỏ "việc", "một cách", "sự" khi không cần.',
       '',
@@ -328,7 +345,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       const rate = g.__rate || DEFAULT_RATE;
       const roomy = g.slot * rate * ROOMY_RATIO > g.budget.target;
       const cap = roomy ? g.budget.max + ' (thoải mái)' : String(g.budget.max);
-      return g.id + '\t[tối đa ' + cap + ' âm tiết]\t' + g.en;
+      return g.id + '\t[mục tiêu ≤ ' + cap + ' âm tiết]\t' + g.en;
     });
     return 'CÂU CẦN DỊCH (id, hạn mức, nội dung):\n' + lines.join('\n');
   }
@@ -452,7 +469,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     );
   }
 
-  /** Tốc độ đọc dùng cho lần sau, từ tốc độ server đo được của job vừa xong. */
+  /** Điều chỉnh tốc độ đọc khi có số đo tổng hợp thực tế. */
   function nextCalibratedRate(current, measured) {
     const now = Number(current) || DEFAULT_RATE;
     const seen = Number(measured);
@@ -469,7 +486,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       if (vi === undefined) return { id: g.id, start: g.start, slot: g.slot, vi: null, status: 'THIẾU' };
       const syl = countViSyllables(vi);
       const need = syl / rate;
-      const usable = g.usableSlot || g.slot;
+      const usable = Number.isFinite(g.usableSlot) ? g.usableSlot : g.slot;
       const ratio = usable > 0 ? need / usable : 99;
       let status = 'ok';
       if (ratio > STRETCH_MAX) status = 'VƯỢT';

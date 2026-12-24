@@ -16,6 +16,18 @@ const plan = context.DUB.plan;
 
 const cue = (start, end, text) => ({ start, end, text });
 
+test('prompt dịch ưu tiên lời Việt tự nhiên; compaction mới siết hạn mức', () => {
+  const translate = plan.buildTranslateSystemPrompt(3.8, { subject: 'X', terms: [] });
+  assert.ok(translate.includes('không giữ trật tự từ hay khung ngữ pháp tiếng Anh'));
+  assert.ok(translate.includes('the approach can break down'));
+  assert.ok(translate.includes('Hạn mức là mục tiêu ở lượt dịch đầu'));
+  assert.ok(!translate.includes('Bản dịch KHÔNG ĐƯỢC vượt hạn mức đó'));
+
+  const compact = plan.buildTranslateSystemPrompt(3.8, { subject: 'X', terms: [] }, { compaction: true });
+  assert.ok(compact.includes('bước rút gọn cuối'));
+  assert.ok(compact.includes('xuống dưới giới hạn tối đa'));
+});
+
 test('hạn mức âm tiết mượn khoảng lặng tới sát câu kế', () => {
   const built = plan.buildPlan(
     [cue(0, 2, 'First sentence.'), cue(6, 7, 'Second one.')],
@@ -26,9 +38,24 @@ test('hạn mức âm tiết mượn khoảng lặng tới sát câu kế', () =
 
   assert.strictEqual(first.slot, 2);
   assert.ok(first.usableSlot > 5.9 && first.usableSlot < 6);
+  assert.ok(Math.abs(first.windowEnd - 5.92) < 0.01, 'audio và phụ đề được dùng khoảng lặng tới sát câu kế');
   assert.ok(first.budget.max > Math.floor(first.slot * 2 * 1.15));
   assert.strictEqual(first.budget.target, 4);
   assert.ok(second.usableSlot > 3.9 && second.usableSlot < 4);
+  assert.ok(Math.abs(second.windowEnd - 9.92) < 0.01, 'câu cuối có thể dùng thời gian còn lại của video');
+});
+
+test('câu phụ đề chồng thời gian không được cấp cửa sổ audio chồng lấn', () => {
+  const built = plan.buildPlan(
+    [cue(0, 5, 'First sentence.'), cue(4, 6, 'Second sentence.')],
+    8,
+    { viSyllablesPerSec: 3.8 },
+  );
+  const [first, second] = built.segments;
+
+  assert.strictEqual(first.windowEnd, 4);
+  assert.strictEqual(first.usableSlot, 4);
+  assert.strictEqual(first.windowEnd, second.start);
 });
 
 test('verifyPlan chấm theo khe đã mượn, không phải khe hiển thị', () => {

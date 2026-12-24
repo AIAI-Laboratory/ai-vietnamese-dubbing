@@ -4,12 +4,14 @@ importScripts('lib/config.js', 'lib/vtt.js', 'lib/plan.js');
 const PLAN_VERSION = DUB.config.planVersion;
 
 const DEFAULT_SETTINGS = {
-  geminiApiKey: '',
+  apiBaseUrl: 'https://api.xah.io/v1',
+  apiKey: '',
+  translationModel: 'deepseek-v4.1-flash',
   timeoutMs: 120000,
 
-  serverUrl: 'http://127.0.0.1:18765',
-  serverApiKey: '',
-  voice: '',
+  ttsModel: 'namth/grok-voice-latest',
+  voice: 'alloy',
+  ttsSpeed: 1.2,
   supportedSites: { coursera: true, youtube: true },
 
   viSyllablesPerSec: 3.8,
@@ -17,8 +19,6 @@ const DEFAULT_SETTINGS = {
   planVersion: PLAN_VERSION,
 };
 
-const GEMINI_API_ROOT = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 /** Phải khớp PROTOCOL_VERSION trong content/content.js: tải lại extension không thay content script của tab đang mở. */
 const PROTOCOL_VERSION = 2;
@@ -29,8 +29,10 @@ const TRANSLATE_MAX_TOKENS = 8192;
 const TRANSLATE_CHUNK_SIZE = 25;
 const TRANSLATE_CHUNK_INPUT_CHARS = 12000;
 const TRANSLATE_CHUNK_OUTPUT_TOKENS = 6300;
-const TRANSLATE_CONCURRENCY = 1;
+const TRANSLATE_CONCURRENCY = 3;
 const TTS_MAX_SEGMENT_CHARS = 2000;
+const TTS_MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+const TTS_CONCURRENCY = 6;
 let apiCooldownUntil = 0;
 
 /** Log vào console của service worker */
@@ -89,15 +91,41 @@ async function loadSettings() {
   if (settings.planVersion !== DEFAULT_SETTINGS.planVersion) {
     settings.planVersion = DEFAULT_SETTINGS.planVersion;
     settings.viSyllablesPerSec = DEFAULT_SETTINGS.viSyllablesPerSec;
-    if (settings.voice === 'vi') settings.voice = '';
-    delete settings.apiBaseUrl;
-    delete settings.apiKey;
+    if (settings.voice === 'vi') settings.voice = DEFAULT_SETTINGS.voice;
     delete settings.model;
     delete settings.reviewModel;
     delete settings.sendSystemRole;
     changed = true;
   }
-  // 30s từng là mặc định của Gemini request; batch 25 câu có thể vượt ngưỡng đó.
+  if (!settings.apiKey && settings.ttsApiKey) settings.apiKey = settings.ttsApiKey;
+  if (settings.translationModel === 'gpt-4o-mini') {
+    settings.translationModel = DEFAULT_SETTINGS.translationModel;
+    changed = true;
+  }
+  if ((stored.settings && stored.settings.ttsModelMigrationVersion) !== 2) {
+    if (settings.ttsModel === 'dungcsnd113/grok-tts-4k' || settings.ttsModel === 'Speakvela/ElevenLabs-TTS') {
+      settings.ttsModel = DEFAULT_SETTINGS.ttsModel;
+    }
+    settings.ttsModelMigrationVersion = 2;
+    changed = true;
+  }
+  if (settings.ttsSpeed === undefined) {
+    settings.ttsSpeed = DEFAULT_SETTINGS.ttsSpeed;
+    changed = true;
+  }
+  for (const key of ['geminiApiKey', 'ttsApiKey', 'ttsApiUrl', 'serverUrl', 'serverApiKey']) {
+    if (Object.hasOwn(settings, key)) {
+      delete settings[key];
+      changed = true;
+    }
+  }
+  for (const key of ['serverUrl', 'serverApiKey']) {
+    if (Object.hasOwn(settings, key)) {
+      delete settings[key];
+      changed = true;
+    }
+  }
+  // 30s từng là mặc định; batch dịch hiện có thể cần lâu hơn.
   if (settings.timeoutMs === 30000) {
     settings.timeoutMs = DEFAULT_SETTINGS.timeoutMs;
     changed = true;
@@ -106,7 +134,7 @@ async function loadSettings() {
   return settings;
 }
 
-/** Rút gọn lỗi Gemini/FastAPI về thông báo đủ ngắn cho UI. */
+/** Rút gọn lỗi API về thông báo đủ ngắn cho UI. */
 function buildErrorDetail(status, rawBody) {
   try {
     const parsed = JSON.parse(rawBody);
@@ -117,64 +145,69 @@ function buildErrorDetail(status, rawBody) {
   return trimmed ? `HTTP ${status}: ${trimmed.slice(0, 300)}` : `HTTP ${status}`;
 }
 
-function logGeminiTest(level, message, data) {
+function logApiTest(level, message, data) {
   const logger = console[level] || console.log;
-  logger(`[dub] Gemini test ${message}`, data);
+  logger(`[dub] API test ${message}`, data);
 }
 
 function responsePreview(raw) {
   return String(raw).slice(0, 4000);
 }
 
-/** MAX_TOKENS nghĩa là câu trả lời bị cắt giữa chừng, không phải model trả thiếu. */
-function geminiFinishReason(payload) {
-  const candidate = payload && payload.candidates && payload.candidates[0];
-  return candidate && candidate.finishReason ? candidate.finishReason : '';
+function responseFinishReason(payload) {
+  const choice = payload && payload.choices && payload.choices[0];
+  return choice && choice.finish_reason ? choice.finish_reason : '';
 }
 
-function geminiText(payload) {
-  const candidate = payload.candidates && payload.candidates[0];
-  const parts = candidate && candidate.content && candidate.content.parts;
-  return Array.isArray(parts)
-    ? parts.filter((part) => !part.thought && typeof part.text === 'string').map((part) => part.text).join('')
-    : '';
+function responseText(payload) {
+  const content = payload && payload.choices && payload.choices[0]
+    && payload.choices[0].message && payload.choices[0].message.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.filter((part) => part && typeof part.text === 'string')
+      .map((part) => part.text).join('');
+  }
+  return '';
 }
 
-async function chatComplete({ geminiApiKey, timeoutMs, shouldContinue }, systemPrompt, userPrompt, maxTokens = TRANSLATE_MAX_TOKENS, options = {}) {
-  const url = `${GEMINI_API_ROOT}/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+async function chatComplete(settings, systemPrompt, userPrompt, maxTokens = TRANSLATE_MAX_TOKENS, options = {}) {
+  const apiBaseUrl = String(settings.apiBaseUrl || DEFAULT_SETTINGS.apiBaseUrl).replace(/\/+$/, '');
+  const url = `${apiBaseUrl}/chat/completions`;
+  const model = settings.translationModel || DEFAULT_SETTINGS.translationModel;
   const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    generationConfig: {
-      temperature: 0.2,
-      maxOutputTokens: maxTokens,
-      responseMimeType: 'application/json',
-    },
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.2,
+    max_tokens: maxTokens,
   });
 
   let lastErr;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    if (shouldContinue && !shouldContinue()) throw new Error('Job đã huỷ vì tab đã đóng');
+    if (settings.shouldContinue && !settings.shouldContinue()) throw new Error('Job đã huỷ vì tab đã đóng');
     await waitForApiCooldown();
-    if (shouldContinue && !shouldContinue()) throw new Error('Job đã huỷ vì tab đã đóng');
+    if (settings.shouldContinue && !settings.shouldContinue()) throw new Error('Job đã huỷ vì tab đã đóng');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), settings.timeoutMs || DEFAULT_SETTINGS.timeoutMs);
     let res;
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${settings.apiKey}`,
+          'Content-Type': 'application/json',
+        },
         body,
         signal: controller.signal,
       });
-    } catch (e) {
+    } catch (error) {
       clearTimeout(timer);
-      const detail = e && e.name === 'AbortError'
+      const detail = error && error.name === 'AbortError'
         ? 'Hết thời gian chờ API dịch (timeout)'
-        : 'Lỗi mạng khi gọi API dịch: ' + (e && e.message ? e.message : String(e));
-      if (options.debugLabel) {
-        logGeminiTest('error', 'network failure', { model: GEMINI_MODEL, attempt, error: detail });
-      }
+        : 'Lỗi mạng khi gọi API dịch: ' + (error && error.message ? error.message : String(error));
+      if (options.debugLabel) logApiTest('error', 'network failure', { model, attempt, error: detail });
       throw new Error(detail);
     }
     clearTimeout(timer);
@@ -184,58 +217,37 @@ async function chatComplete({ geminiApiKey, timeoutMs, shouldContinue }, systemP
       let payload;
       try {
         payload = JSON.parse(raw);
-      } catch (e) {
-        if (options.debugLabel) {
-          logGeminiTest('error', 'non-JSON response', {
-            model: GEMINI_MODEL, attempt, status: res.status, response: responsePreview(raw),
-          });
-        }
+      } catch {
+        if (options.debugLabel) logApiTest('error', 'non-JSON response', {
+          model, attempt, status: res.status, response: responsePreview(raw),
+        });
         throw new Error('Phản hồi API dịch không phải JSON: ' + raw.slice(0, 200));
       }
       if (payload.error && payload.error.message) {
-        if (options.debugLabel) {
-          logGeminiTest('error', 'error payload with HTTP 2xx', {
-            model: GEMINI_MODEL, attempt, status: res.status, response: payload,
-          });
-        }
+        if (options.debugLabel) logApiTest('error', 'error payload', { model, attempt, status: res.status });
         throw new Error('API dịch báo lỗi: ' + payload.error.message);
       }
-      const finishReason = geminiFinishReason(payload);
-      if (finishReason && finishReason !== 'STOP') {
-        console.warn(`[dub] Gemini dừng vì ${finishReason}` +
-          (finishReason === 'MAX_TOKENS' ? ` — phản hồi bị cắt, trần đang là ${maxTokens} token` : ''));
-      }
-      if (finishReason === 'MAX_TOKENS') {
-        const error = new Error(`Gemini cắt phản hồi ở trần ${maxTokens} token`);
-        error.code = 'GEMINI_MAX_TOKENS';
+      const finishReason = responseFinishReason(payload);
+      if (finishReason === 'length') {
+        const error = /** @type {Error & { code?: string }} */ (
+          new Error(`API dịch cắt phản hồi ở trần ${maxTokens} token`)
+        );
+        error.code = 'LLM_MAX_TOKENS';
         throw error;
       }
-      const content = geminiText(payload);
-      if (typeof content !== 'string' || !content.length) {
-        if (options.debugLabel) {
-          logGeminiTest('error', 'missing candidate content', {
-            model: GEMINI_MODEL, attempt, status: res.status, response: payload,
-          });
-        }
-        throw new Error('API dịch trả về rỗng (thiếu content)');
-      }
-      if (options.debugLabel) {
-        logGeminiTest('log', 'completed', {
-          model: GEMINI_MODEL, attempt, status: res.status, content, response: payload,
-        });
-      }
+      const content = responseText(payload);
+      if (!content) throw new Error('API dịch trả về rỗng (thiếu choices[0].message.content)');
+      if (options.debugLabel) logApiTest('log', 'completed', { model, attempt });
       return content;
     }
 
     const errBody = await res.text().catch(() => '');
     const detail = buildErrorDetail(res.status, errBody);
     lastErr = new Error(detail);
-    if (options.debugLabel) {
-      logGeminiTest('error', 'HTTP failure', {
-        model: GEMINI_MODEL, attempt, status: res.status, response: responsePreview(errBody),
-      });
-    }
-    if (res.status === 401 || res.status === 403) throw new Error('Gemini API key sai, bị hạn chế hoặc hết hạn — ' + detail);
+    if (options.debugLabel) logApiTest('error', 'HTTP failure', {
+      model, attempt, status: res.status, response: responsePreview(errBody),
+    });
+    if (res.status === 401 || res.status === 403) throw new Error('API key sai, bị hạn chế hoặc hết hạn — ' + detail);
     if (!RETRYABLE_STATUSES.has(res.status) || attempt === MAX_ATTEMPTS) throw lastErr;
     const fallbackMs = 1000 * 2 ** (attempt - 1) + Math.round(Math.random() * 400);
     const delayMs = retryDelayMs(res, errBody, fallbackMs);
@@ -247,22 +259,22 @@ async function chatComplete({ geminiApiKey, timeoutMs, shouldContinue }, systemP
   throw lastErr || new Error('Gọi API dịch thất bại không rõ lý do');
 }
 
-async function testGemini({ geminiApiKey, timeoutMs }) {
-  const config = { geminiApiKey, timeoutMs: timeoutMs || 15000 };
+async function testLlmApi(settings) {
+  const config = { ...settings, timeoutMs: settings.timeoutMs || 15000, shouldContinue: null };
   try {
     const content = await chatComplete(
       config,
-      'Chỉ trả JSON object {"ok":true}.',
-      'Kiểm tra kết nối Gemini.',
+      'Return only a JSON object with the exact shape {"ok":true}.',
+      'Check API connectivity.',
       32,
       { debugLabel: 'manual' },
     );
     const parsed = DUB.plan.extractJson(content);
-    if (!parsed || parsed.ok !== true) throw new Error('Gemini không trả JSON kiểm tra hợp lệ');
-    return GEMINI_MODEL;
+    if (!parsed || parsed.ok !== true) throw new Error('API không trả JSON kiểm tra hợp lệ');
+    return config.translationModel;
   } catch (error) {
-    logGeminiTest('error', 'failed', {
-      model: GEMINI_MODEL, error: error && error.message ? error.message : String(error),
+    logApiTest('error', 'failed', {
+      model: config.translationModel, error: error && error.message ? error.message : String(error),
     });
     throw error;
   }
@@ -332,7 +344,7 @@ async function fillMissingSentences(segments, parsed, settings, system, chunkNum
       );
       retry = DUB.plan.parseTranslationResponse(raw);
     } catch (error) {
-      if (error.code === 'GEMINI_MAX_TOKENS' && missing.length > 1) {
+      if (error.code === 'LLM_MAX_TOKENS' && missing.length > 1) {
         const recovered = await splitTranslateChunk(missing, settings, system, chunkNumber, error);
         const wanted = new Set(missing.map((seg) => seg.id));
         const recoveredRows = recovered.filter((row) => wanted.has(row.id) && row.vi && row.vi.trim());
@@ -355,7 +367,7 @@ async function translateChunk(segments, settings, system, chunkNumber) {
   try {
     raw = await chatComplete(settings, system, user, outputTokenBudget(rows, 600));
   } catch (error) {
-    if (error.code !== 'GEMINI_MAX_TOKENS' || segments.length === 1) throw error;
+    if (error.code !== 'LLM_MAX_TOKENS' || segments.length === 1) throw error;
     return splitTranslateChunk(segments, settings, system, chunkNumber, error);
   }
 
@@ -516,34 +528,42 @@ async function enforceKeptTerms(plan, translated, settings, terminology) {
 }
 
 async function compactOverflowTranslations(plan, translated, settings, terminology) {
-  const verification = DUB.plan.verifyPlan(plan, translated, settings.viSyllablesPerSec);
-  const overflow = verification.rows.filter((row) => row.status === 'VƯỢT');
-  if (!overflow.length) return translated;
-
+  let current = translated;
+  const maxPasses = 2;
   const byId = new Map(plan.segments.map((segment) => [segment.id, segment]));
-  const rows = overflow.map((row) => ({
-    id: row.id,
-    en: row.en,
-    vi: row.vi,
-    max: byId.get(row.id).budget.max,
-  }));
-  const raw = await chatComplete(
-    settings,
-    DUB.plan.buildTranslateSystemPrompt(settings.viSyllablesPerSec, terminology),
-    DUB.plan.buildCompactUserPrompt(rows),
-    outputTokenBudget(rows),
-  );
-  const compacted = DUB.plan.parseTranslationResponse(raw);
-  const originalById = new Map(translated.map((segment) => [segment.id, segment.vi]));
-  const replacements = new Map(compacted
-    .filter((segment) => {
-      const original = originalById.get(segment.id);
-      return original && DUB.plan.countViSyllables(segment.vi) < DUB.plan.countViSyllables(original);
-    })
-    .map((segment) => [segment.id, segment.vi]));
-  return translated.map((segment) => (
-    replacements.has(segment.id) ? { ...segment, vi: replacements.get(segment.id) } : segment
-  ));
+
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const verification = DUB.plan.verifyPlan(plan, current, settings.viSyllablesPerSec);
+    const overflow = verification.rows.filter((row) => row.status === 'VƯỢT');
+    if (!overflow.length) break;
+
+    const rows = overflow.map((row) => ({
+      id: row.id,
+      en: row.en,
+      vi: row.vi,
+      max: byId.get(row.id).budget.max,
+    }));
+    const raw = await chatComplete(
+      settings,
+      DUB.plan.buildTranslateSystemPrompt(settings.viSyllablesPerSec, terminology, { compaction: true }),
+      DUB.plan.buildCompactUserPrompt(rows),
+      outputTokenBudget(rows),
+    );
+    const compacted = DUB.plan.parseTranslationResponse(raw);
+    const originalById = new Map(current.map((segment) => [segment.id, segment.vi]));
+    const replacements = new Map(compacted
+      .filter((segment) => {
+        const original = originalById.get(segment.id);
+        return original && DUB.plan.countViSyllables(segment.vi) < DUB.plan.countViSyllables(original);
+      })
+      .map((segment) => [segment.id, segment.vi]));
+    if (!replacements.size) break;
+    current = current.map((segment) => (
+      replacements.has(segment.id) ? { ...segment, vi: replacements.get(segment.id) } : segment
+    ));
+  }
+
+  return current;
 }
 
 const GLOSSARY_CACHE_KEY = 'glossaryCache';
@@ -575,133 +595,21 @@ async function saveCachedGlossary(videoId, terminology) {
   }
 }
 
-function authHeaders(apiKey) {
-  return apiKey ? { 'X-API-Key': apiKey } : {};
-}
-
-function validateServerUrl(serverUrl) {
-  let parsed;
-  try { parsed = new URL(serverUrl); } catch (error) { throw new Error('Server URL không hợp lệ'); }
-  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
-    throw new Error('Server từ xa bắt buộc dùng HTTPS; HTTP chỉ được phép với localhost');
+function validateApiSettings(settings) {
+  if (!settings.apiKey) throw new Error('Chưa nhập API key trong Cài đặt extension');
+  let url;
+  try { url = new URL(settings.apiBaseUrl); } catch { throw new Error('API Base URL không hợp lệ'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error('API Base URL cần HTTPS, không được nhúng credential/query');
   }
-  return parsed;
-}
-
-/** fetch tới TTS server kèm thông báo lỗi nói rõ chuyện gì. */
-async function fetchServer(url, options, what) {
-  validateServerUrl(url);
-  try {
-    return await fetch(url, options);
-  } catch (error) {
-    const detail = error && error.message ? error.message : String(error);
-    throw new Error(
-      `Không kết nối được TTS server khi ${what} (${url}). `
-      + 'Kiểm tra server đã chạy chưa: python server/main.py. '
-      + `Chi tiết: ${detail}`,
-    );
+  if (!settings.translationModel || !settings.ttsModel || !settings.voice) {
+    throw new Error('Cần cấu hình model dịch, model TTS và voice');
   }
-}
-
-async function fetchVoices(serverUrl, apiKey, timeoutMs) {
-  validateServerUrl(serverUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
-  let res;
-  try {
-    res = await fetch(serverUrl.replace(/\/+$/, '') + '/api/voices', {
-      signal: controller.signal, headers: authHeaders(apiKey),
-    });
-  } finally { clearTimeout(timer); }
-  if (!res.ok) throw new Error(buildErrorDetail(res.status, await res.text().catch(() => '')));
-  const data = await res.json();
-  return data.voices || [];
-}
-
-/** Nghe thử nhanh một câu — POST /api/preview, trả thẳng WAV, không qua job queue. */
-async function previewVoice(serverUrl, apiKey, text, voice, timeoutMs) {
-  validateServerUrl(serverUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs || 30000);
-  let res;
-  try {
-    res = await fetch(serverUrl.replace(/\/+$/, '') + '/api/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders(apiKey) },
-      body: JSON.stringify({ text, voice }),
-      signal: controller.signal,
-    });
-  } catch (e) {
-    clearTimeout(timer);
-    if (e && e.name === 'AbortError') throw new Error('Hết thời gian chờ tổng hợp giọng (timeout)');
-    throw new Error('Lỗi mạng khi gọi TTS server: ' + (e && e.message ? e.message : String(e)));
+  const ttsSpeed = Number(settings.ttsSpeed ?? DEFAULT_SETTINGS.ttsSpeed);
+  if (!Number.isFinite(ttsSpeed) || ttsSpeed < 0.7 || ttsSpeed > 1.5) {
+    throw new Error('Tốc độ TTS phải nằm trong khoảng 0,7–1,5');
   }
-  clearTimeout(timer);
-  if (!res.ok) throw new Error(buildErrorDetail(res.status, await res.text().catch(() => '')));
-  const mime = res.headers.get('content-type') || 'audio/wav';
-  const buf = await res.arrayBuffer();
-  return { base64: arrayBufferToBase64(buf), mime };
-}
-
-async function ttsSynthesize(plan, translated, settings) {
-  const oversized = translated.find((segment) => String(segment.vi || '').length > TTS_MAX_SEGMENT_CHARS);
-  if (oversized) {
-    throw new Error(`Bản dịch câu ${oversized.id} dài hơn giới hạn TTS ${TTS_MAX_SEGMENT_CHARS} ký tự; không gửi request để tránh HTTP 422`);
-  }
-  const byId = new Map(translated.map((r) => [r.id, r.vi]));
-  const segments = plan.segments.map((g) => ({ id: g.id, start: g.start, end: g.end, vi: byId.get(g.id) || '' }));
-  const url = settings.serverUrl.replace(/\/+$/, '') + '/api/synthesize';
-  const res = await fetchServer(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...authHeaders(settings.serverApiKey) },
-    body: JSON.stringify({ voice: settings.voice, durationSec: plan.videoDuration, segments }),
-  }, 'gửi yêu cầu tổng hợp giọng');
-  if (!res.ok) throw new Error('TTS server từ chối yêu cầu: ' + buildErrorDetail(res.status, await res.text().catch(() => '')));
-  const data = await res.json();
-  if (!data.jobId) throw new Error('TTS server không trả jobId');
-  return data.jobId;
-}
-
-/** "125.4" -> "2m05s"; "8.3" -> "8.3s" — khớp _fmt_dur() bên server.py, cùng định dạng ETA hai phía. */
-function formatDur(sec) {
-  sec = Math.max(0, sec || 0);
-  if (sec >= 60) return `${Math.floor(sec / 60)}m${String(Math.round(sec % 60)).padStart(2, '0')}s`;
-  return `${sec.toFixed(1)}s`;
-}
-
-/** Theo dõi job và tải từng cửa sổ audio ngay khi server công bố, không chờ cả bài xong. */
-async function ttsPoll(jobId, settings, onProgress, onWindow) {
-  const url = settings.serverUrl.replace(/\/+$/, '') + '/api/job/' + jobId;
-  let fetched = 0;
-  for (;;) {
-    const res = await fetchServer(url, { headers: authHeaders(settings.serverApiKey) }, 'theo dõi tiến độ job');
-    if (!res.ok) throw new Error('Không lấy được trạng thái job TTS: ' + buildErrorDetail(res.status, await res.text().catch(() => '')));
-    const data = await res.json();
-    if (onProgress) onProgress(data);
-
-    const windows = Array.isArray(data.windows) ? data.windows : [];
-    while (fetched < windows.length) {
-      const win = windows[fetched];
-      const { base64, mime } = await fetchAudioAsBase64(win.url, settings.serverUrl, settings.serverApiKey);
-      fetched++;
-      if (onWindow) await onWindow({ ...win, base64, mime });
-    }
-
-    if (data.status === 'done') return { ...data, windowsFetched: fetched };
-    if (data.status === 'error') throw new Error('TTS server báo lỗi: ' + (data.error || 'không rõ nguyên nhân'));
-    if (data.status === 'cancelled') throw new Error('Job đã bị huỷ');
-    await sleep(700);
-  }
-}
-
-/** Câu trạng thái cho panel — có ETA thật (server đo được) thì dùng, chưa có (vài trăm ms đầu job) thì lùi về câu chung chung. */
-function synthesizeNote(data) {
-  if (typeof data.doneSegments === 'number' && typeof data.totalSegments === 'number') {
-    const eta = typeof data.etaSec === 'number' ? `, còn ~${formatDur(data.etaSec)}` : '';
-    return `Đang tổng hợp giọng đọc — ${data.doneSegments}/${data.totalSegments} câu${eta}`;
-  }
-  return 'Đang tổng hợp giọng đọc...';
+  return url.href.replace(/\/+$/, '');
 }
 
 function arrayBufferToBase64(buf) {
@@ -714,13 +622,124 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
-async function fetchAudioAsBase64(audioUrl, serverBaseUrl, apiKey) {
-  const full = /^https?:\/\//i.test(audioUrl) ? audioUrl : serverBaseUrl.replace(/\/+$/, '') + audioUrl;
-  const res = await fetchServer(full, { headers: authHeaders(apiKey) }, 'tải audio về');
-  if (!res.ok) throw new Error('Không tải được audio từ TTS server: HTTP ' + res.status);
-  const mime = res.headers.get('content-type') || 'audio/opus';
-  const buf = await res.arrayBuffer();
-  return { base64: arrayBufferToBase64(buf), mime };
+function ttsLanguageOptions(model) {
+  const modelId = String(model || '');
+  return modelId === 'namth/grok-voice-latest' || modelId.startsWith('Speakvela/ElevenLabs-TTS')
+    ? { language: 'vi' }
+    : {};
+}
+
+async function requestTtsAudio(text, settings, voice = settings.voice, signal = null, timeoutMs = 120000) {
+  const url = `${validateApiSettings(settings)}/audio/speech`;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${settings.apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg, application/octet-stream',
+      },
+      body: JSON.stringify({
+        model: settings.ttsModel,
+        input: text,
+        voice,
+        response_format: 'mp3',
+        speed: Number(settings.ttsSpeed ?? DEFAULT_SETTINGS.ttsSpeed),
+        ...ttsLanguageOptions(settings.ttsModel),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`TTS API: ${buildErrorDetail(res.status, await res.text().catch(() => ''))}`);
+    const mime = (res.headers.get('content-type') || 'audio/mpeg').split(';', 1)[0];
+    if (!mime.startsWith('audio/') && mime !== 'application/octet-stream') {
+      throw new Error('TTS API không trả audio; kiểm tra model/voice đã chọn');
+    }
+    const buf = await res.arrayBuffer();
+    if (!buf.byteLength) throw new Error('TTS API trả audio rỗng');
+    if (buf.byteLength > TTS_MAX_AUDIO_BYTES) throw new Error('Audio TTS vượt giới hạn 32 MB');
+    return { base64: arrayBufferToBase64(buf), mime };
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      throw new Error(signal && signal.aborted ? 'Đã huỷ tổng hợp giọng' : 'Hết thời gian chờ TTS API');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function synthesizeSegments(plan, translated, settings, signal, onWindow, onProgress) {
+  validateApiSettings(settings);
+  const translatedById = new Map(translated.map((item) => [item.id, item.vi]));
+  const segments = plan.segments.map((segment) => ({ ...segment, vi: translatedById.get(segment.id) || '' }));
+  const oversized = segments.find((segment) => String(segment.vi).length > TTS_MAX_SEGMENT_CHARS);
+  if (oversized) throw new Error(`Bản dịch câu ${oversized.id} dài hơn giới hạn TTS ${TTS_MAX_SEGMENT_CHARS} ký tự`);
+  let cursor = 0;
+  let completed = 0;
+  let nextToDeliver = 0;
+  const windows = [];
+  const ready = new Map();
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal.aborted) controller.abort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+  const worker = async () => {
+    try {
+      while (cursor < segments.length) {
+        if (controller.signal.aborted) throw new Error('Đã huỷ tổng hợp giọng');
+        const index = cursor++;
+        const segment = segments[index];
+        const audio = await requestTtsAudio(segment.vi, settings, settings.voice, controller.signal);
+        const next = segments[index + 1];
+        const plannedEnd = Number.isFinite(segment.windowEnd)
+          ? segment.windowEnd
+          : Number.isFinite(segment.usableSlot)
+            ? segment.start + segment.usableSlot
+            : next ? Math.min(segment.end, next.start) : segment.end;
+        const win = {
+          index,
+          startSec: segment.start,
+          endSec: plannedEnd,
+          base64: audio.base64,
+          mime: audio.mime,
+        };
+        windows[index] = win;
+        ready.set(index, win);
+        while (ready.has(nextToDeliver)) {
+          const nextWin = ready.get(nextToDeliver);
+          ready.delete(nextToDeliver++);
+          if (onWindow) onWindow(nextWin);
+        }
+        completed++;
+        if (onProgress) onProgress(completed, segments.length);
+      }
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+  };
+  try {
+    const results = await Promise.allSettled(
+      Array.from({ length: Math.min(TTS_CONCURRENCY, segments.length) }, worker),
+    );
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
+    return windows;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function previewTts(settings, text, voice, timeoutMs = 30000) {
+  return requestTtsAudio(text, settings, voice, null, timeoutMs);
 }
 
 const jobsByPort = new WeakMap();
@@ -731,26 +750,20 @@ function assertPortAlive(port) {
 
 function buildSubtitles(plan, translated) {
   const byId = new Map(translated.map((segment) => [segment.id, segment.vi]));
-  return plan.segments.map((segment) => ({
-    id: segment.id,
-    start: segment.start,
-    end: segment.end,
-    vi: byId.get(segment.id) || '',
-    en: segment.en || '',
-  }));
-}
-
-async function cancelServerJob(settings, jobId) {
-  try {
-    await fetchServer(
-      settings.serverUrl.replace(/\/+$/, '') + '/api/job/' + jobId,
-      { method: 'DELETE', headers: authHeaders(settings.serverApiKey) },
-      'huỷ job',
-    );
-    log(`đã yêu cầu server huỷ job ${jobId}`);
-  } catch (error) {
-    console.warn('[dub] không huỷ được job trên server:', error);
-  }
+  return plan.segments.map((segment) => {
+    const end = Number.isFinite(segment.windowEnd)
+      ? segment.windowEnd
+      : Number.isFinite(segment.usableSlot)
+        ? segment.start + segment.usableSlot
+        : segment.end;
+    return {
+      id: segment.id,
+      start: segment.start,
+      end,
+      vi: byId.get(segment.id) || '',
+      en: segment.en || '',
+    };
+  });
 }
 
 function post(port, type, data) {
@@ -763,19 +776,19 @@ function post(port, type, data) {
 }
 
 async function runJob(msg, port) {
-  const state = { jobId: null, settings: null };
+  const state = { controller: new AbortController() };
   jobsByPort.set(port, state);
   const settings = await loadSettings();
-  state.settings = settings;
+  validateApiSettings(settings);
   settings.shouldContinue = () => jobsByPort.has(port);
   assertPortAlive(port);
-  if (!settings.geminiApiKey) throw new Error('Chưa cấu hình Gemini API key trong Cài đặt extension');
+  if (!settings.apiKey) throw new Error('Chưa cấu hình API key trong Cài đặt extension');
   const reviewerSettings = settings;
 
   const tJob = Date.now();
   post(port, 'PROGRESS', { stage: 'plan', pct: 5, note: 'Đang dựng timeline...' });
   const plan = DUB.plan.buildPlan(msg.cues, msg.durationSec, { viSyllablesPerSec: settings.viSyllablesPerSec });
-  log(`plan: ${msg.cues.length} cue -> ${plan.segments.length} câu | video ${msg.durationSec}s | model=${GEMINI_MODEL}`);
+  log(`plan: ${msg.cues.length} cue -> ${plan.segments.length} câu | video ${msg.durationSec}s | model=${settings.translationModel}`);
 
   let terminologyDraft = { subject: '', terms: [] };
   let terminology = terminologyDraft;
@@ -847,81 +860,52 @@ async function runJob(msg, port) {
   if (verify.overflowCount > 0) {
     post(port, 'PROGRESS', {
       stage: 'translate', pct: 52,
-      note: `${verify.overflowCount} câu vượt hạn mức — sẽ tự động cắt bớt khi ghép audio`,
+      note: `${verify.overflowCount} câu còn dài — khi phát sẽ tự tăng tốc nhẹ tối đa 15% để khớp cửa sổ`,
     });
   }
 
   const subtitles = buildSubtitles(plan, translated);
 
-  post(port, 'PROGRESS', { stage: 'synthesize', pct: 55, note: 'Đang gửi tới TTS server...' });
+  post(port, 'PROGRESS', { stage: 'synthesize', pct: 55, note: 'Đang gọi TTS API...' });
   assertPortAlive(port);
   const tTts = Date.now();
-  const jobId = await ttsSynthesize(plan, translated, settings);
-  state.jobId = jobId;
-  log(`TTS job ${jobId} — đang tổng hợp ${plan.segments.length} câu...`);
   const windows = [];
-  const done = await ttsPoll(
-    jobId,
-    settings,
-    (data) => {
-      const p = typeof data.progress === 'number' ? data.progress : 0;
-      post(port, 'PROGRESS', { stage: 'synthesize', pct: 55 + Math.round(p * 40), note: synthesizeNote(data) });
-    },
+  await synthesizeSegments(
+    plan, translated, settings, state.controller.signal,
     (win) => {
-      const first = windows.length === 0;
+      const first = !windows.length;
       windows.push(win);
-      log(`cửa sổ ${win.index} [${win.startSec}s-${win.endSec}s] về sau ${((Date.now() - tTts) / 1000).toFixed(1)}s`);
       post(port, 'WINDOW', first ? { window: win, plan, translated, subtitles } : { window: win });
     },
+    (done, total) => post(port, 'PROGRESS', {
+      stage: 'synthesize', pct: 55 + Math.round((done / total) * 40),
+      note: `Đang tổng hợp giọng đọc — ${done}/${total} câu`,
+    }),
   );
-  log(`TTS xong sau ${((Date.now() - tTts) / 1000).toFixed(1)}s — ${windows.length} cửa sổ`);
+  log(`TTS xong sau ${((Date.now() - tTts) / 1000).toFixed(1)}s — ${windows.length} câu`);
 
   jobsByPort.delete(port);
   post(port, 'DONE', {
     plan, terminology, translated, verify, subtitles,
     windows: windows.map(({ base64, mime, ...window }) => window),
-    measuredSyllablesPerSec: done.measuredSyllablesPerSec || null,
-    overflowSegmentIds: done.overflowSegmentIds || [],
+    overflowSegmentIds: [],
   });
-  await calibrateRate(settings, done.measuredSyllablesPerSec);
   log(`job xong toàn bộ sau ${((Date.now() - tJob) / 1000).toFixed(1)}s`);
-}
-
-/** Kéo viSyllablesPerSec về tốc độ đọc thật mà server vừa đo. */
-async function calibrateRate(settings, measured) {
-  const next = DUB.plan.nextCalibratedRate(settings.viSyllablesPerSec, measured);
-  if (next === settings.viSyllablesPerSec) return;
-  try {
-    const stored = await chrome.storage.local.get('settings');
-    await chrome.storage.local.set({
-      settings: { ...(stored.settings || {}), viSyllablesPerSec: next },
-    });
-    log(`hiệu chỉnh tốc độ đọc: ${settings.viSyllablesPerSec} -> ${next} âm tiết/giây (đo được ${measured})`);
-  } catch (error) {
-    console.warn('[dub] không lưu được tốc độ đọc đã hiệu chỉnh:', error);
-  }
 }
 
 /** Chạy lại chỉ bước tổng hợp giọng, dùng bản dịch đã có (đổi giọng, không tốn lượt gọi LLM). */
 async function runResynth(msg, port) {
-  const state = { jobId: null, settings: null };
+  const state = { controller: new AbortController() };
   jobsByPort.set(port, state);
   const settings = await loadSettings();
-  state.settings = settings;
+  validateApiSettings(settings);
   assertPortAlive(port);
   const subtitles = buildSubtitles(msg.plan, msg.translated);
 
   post(port, 'PROGRESS', { stage: 'synthesize', pct: 10, note: 'Đang tổng hợp lại với giọng mới...' });
-  const jobId = await ttsSynthesize(msg.plan, msg.translated, { ...settings, voice: msg.voice || settings.voice });
-  state.jobId = jobId;
   const windows = [];
-  const done = await ttsPoll(
-    jobId,
-    settings,
-    (data) => {
-      const p = typeof data.progress === 'number' ? data.progress : 0;
-      post(port, 'PROGRESS', { stage: 'synthesize', pct: 10 + Math.round(p * 85), note: synthesizeNote(data) });
-    },
+  await synthesizeSegments(
+    msg.plan, msg.translated, { ...settings, voice: msg.voice || settings.voice }, state.controller.signal,
     (win) => {
       const first = windows.length === 0;
       windows.push(win);
@@ -929,12 +913,16 @@ async function runResynth(msg, port) {
         ? { window: win, plan: msg.plan, translated: msg.translated, subtitles }
         : { window: win });
     },
+    (done, total) => post(port, 'PROGRESS', {
+      stage: 'synthesize', pct: 10 + Math.round((done / total) * 85),
+      note: `Đang tổng hợp giọng đọc — ${done}/${total} câu`,
+    }),
   );
   jobsByPort.delete(port);
   post(port, 'DONE', {
     plan: msg.plan, translated: msg.translated, subtitles,
     windows: windows.map(({ base64, mime, ...window }) => window),
-    overflowSegmentIds: done.overflowSegmentIds || [],
+    overflowSegmentIds: [],
   });
 }
 
@@ -944,7 +932,7 @@ chrome.runtime.onConnect.addListener((port) => {
     const running = jobsByPort.get(port);
     if (!running) return;
     jobsByPort.delete(port);
-    if (running.jobId && running.settings) cancelServerJob(running.settings, running.jobId);
+    if (running.controller) running.controller.abort();
   });
   port.onMessage.addListener((msg) => {
     const handler = msg.type === 'RESYNTH' ? runResynth : msg.type === 'START' ? runJob : null;
@@ -967,7 +955,7 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'GET_CONTENT_SETTINGS') {
     loadSettings().then((settings) => {
-      const { geminiApiKey, serverApiKey, ...contentSettings } = settings;
+      const { apiKey, ...contentSettings } = settings;
       sendResponse({ ok: true, settings: contentSettings });
     })
       .catch((error) => sendResponse({ ok: false, error: error.message }));
@@ -997,52 +985,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (msg.type === 'TEST_GEMINI') {
-    testGemini(msg.config).then((model) => sendResponse({ ok: true, model }))
+  if (msg.type === 'TEST_LLM_API') {
+    testLlmApi(msg.config).then((model) => sendResponse({ ok: true, model }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
   }
-  if (msg.type === 'CHECK_TTS_SERVER') {
-    (async () => {
-      try {
-        validateServerUrl(msg.serverUrl);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
-        let r;
-        try {
-          r = await fetch(msg.serverUrl.replace(/\/+$/, '') + '/api/health', {
-            headers: authHeaders(msg.serverApiKey), signal: controller.signal,
-          });
-        } finally { clearTimeout(timer); }
-        const text = await r.text();
-        if (!r.ok) { sendResponse({ ok: false, error: buildErrorDetail(r.status, text) }); return; }
-        sendResponse({ ok: true, data: JSON.parse(text) });
-      } catch (e) {
-        sendResponse({ ok: false, error: e.message });
-      }
-    })();
+  if (msg.type === 'TEST_TTS_API') {
+    loadSettings()
+      .then((settings) => {
+        const merged = { ...settings, ...(msg.config || {}) };
+        return requestTtsAudio('Xin chào, kiểm tra giọng đọc.', merged, merged.voice, null, 30000)
+          .then(() => merged.ttsModel);
+      })
+      .then((model) => sendResponse({ ok: true, model }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (msg.type === 'FETCH_TTS_VOICES') {
+  if (msg.type === 'TTS_PREVIEW_API') {
     loadSettings()
-      .then((settings) => fetchVoices(
-        typeof msg.serverUrl === 'string' ? msg.serverUrl : settings.serverUrl,
-        typeof msg.serverApiKey === 'string' ? msg.serverApiKey : settings.serverApiKey,
-        msg.timeoutMs,
-      ))
-      .then((voices) => sendResponse({ ok: true, voices }))
-      .catch((e) => sendResponse({ ok: false, error: e.message }));
-    return true;
-  }
-  if (msg.type === 'TTS_PREVIEW_LOCAL') {
-    loadSettings()
-      .then((settings) => previewVoice(
-        typeof msg.serverUrl === 'string' ? msg.serverUrl : settings.serverUrl,
-        typeof msg.serverApiKey === 'string' ? msg.serverApiKey : settings.serverApiKey,
-        msg.text, msg.voice, msg.timeoutMs,
+      .then((settings) => requestTtsAudio(
+        msg.text, { ...settings, ...(msg.config || {}) }, msg.voice || msg.config?.voice || settings.voice,
+        null, msg.timeoutMs || 30000,
       ))
       .then(({ base64, mime }) => sendResponse({ ok: true, base64, mime }))
-      .catch((e) => sendResponse({ ok: false, error: e.message }));
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
   }
   return false;
