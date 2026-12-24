@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "ui-unslop": {
+      "commit": "c65eaa7de18f6c99bc9a2e331a05e924f34fc9ce",
+      "computedHash": "c6c80e5d922143370f40d6683249121fc5ffb2f11bf120daa314ded2ac9f1a8a",
+      "skillPath": "SKILL.md",
+      "source": "Microck/ui-unslop",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
