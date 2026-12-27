@@ -1,43 +1,55 @@
 <p align="center"><img src="extension/icons/synthdub-logo.svg" width="72" alt="SynthDub logo"></p>
 <h1 align="center">SynthDub — AI Vietnamese Dubbing</h1>
-<p align="center">A Chrome extension for Vietnamese voice-over and synchronized subtitles on Coursera and YouTube.</p>
+<p align="center">A Chrome extension for Vietnamese dubbing and synchronized bilingual subtitles on Coursera and YouTube.</p>
 <p align="center"><a href="README.vi.md">Tiếng Việt</a> · English</p>
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/AIAI-Laboratory/ai-vietnamese-dubbing" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/extension-v0.5.0-1b4f9c" alt="Extension version 0.5.0">
-  <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-1b4f9c?logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
-  <a href="https://github.com/AIAI-Laboratory/ai-vietnamese-dubbing/stargazers"><img src="https://img.shields.io/github/stars/AIAI-Laboratory/ai-vietnamese-dubbing?style=flat" alt="GitHub stars"></a>
-  <a href="https://github.com/AIAI-Laboratory/ai-vietnamese-dubbing/forks"><img src="https://img.shields.io/github/forks/AIAI-Laboratory/ai-vietnamese-dubbing?style=flat" alt="GitHub forks"></a>
-  <a href="https://github.com/AIAI-Laboratory/ai-vietnamese-dubbing/issues"><img src="https://img.shields.io/github/issues/AIAI-Laboratory/ai-vietnamese-dubbing?style=flat" alt="Open issues"></a>
-  <a href="https://github.com/AIAI-Laboratory/ai-vietnamese-dubbing/pulls"><img src="https://img.shields.io/github/issues-pr/AIAI-Laboratory/ai-vietnamese-dubbing?style=flat" alt="Open pull requests"></a>
-</p>
+SynthDub runs with a single lightweight companion server that handles two jobs:
+1. **LLM proxy**: forwards translation requests to any OpenAI-compatible API endpoint you configure in the extension (keys stay in Chrome storage and are never persisted or logged by the server).
+2. **Local TTS**: synthesizes 44.1 kHz Vietnamese speech (with native English–Vietnamese code-switching for technical lectures) using **KorvaTTS** (Supertonic 3 ONNX, CPU-optimized, ~4× realtime).
 
-SynthDub turns English captions into Vietnamese speech. Translation and speech generation use a user-configured OpenAI-compatible HTTPS gateway; there is no local server or model runtime.
+There is no model sprawl, no silent fallback, and no direct provider call from browser content scripts.
 
-## Features
+## Quick start
 
-- Translates and reviews caption segments with an LLM.
-- Generates sentence-level speech with a configurable TTS model, voice, and speed.
-- Aligns subtitles and audio to the video timeline; uses quiet gaps where available.
-- Measures returned audio and limits fit acceleration to 15%; caches completed segments in IndexedDB.
+1. **Prerequisites**: Docker Engine + Docker Compose v2 (or Python 3.11+ with `uv` for native mode).
+2. **Start the server**:
+   ```bash
+   ./scripts/start-compose.sh
+   # or: make up
+   ```
+   This generates a mode-`0600` root `.env` containing only `SYNTHDUB_LOCAL_TOKEN`, builds the slim KorvaTTS server image, and starts it at `http://127.0.0.1:18765`.
+   Copy the pairing token from `.env` or `docker compose logs server`.
+3. **Load the extension**:
+   - Open `chrome://extensions`
+   - Enable **Developer mode**
+   - Click **Load unpacked** and select `extension/`
+4. **Configure in Options**:
+   - **01 · Connection**: keep `http://127.0.0.1:18765/v1`, paste the pairing token, click **Check connection**.
+   - **02 · LLM**: choose **OpenAI-compatible API**, enter Base URL (e.g. `https://api.openai.com/v1`), Model ID (or click **Load models**), and API key, then save and test.
+   - **03 · Voice**: default is **`korvatts`** / **`khanh_vy`** (10 built-in voices: 5 female, 5 male). Preview directly from Options.
+   - **04 · Preferences**: toggle **Fast mode** to skip the secondary LLM review pass (~40–50% lower translation latency), adjust supported sites, initial speech rate, and theme.
+5. **Watch a video** on Coursera or YouTube and click the **SynthDub** button on the player control bar.
 
-## Install
+## Key features
 
-1. Clone or download this repository.
-2. Open `chrome://extensions` and enable **Developer mode**.
-3. Select **Load unpacked** and choose the `extension/` directory.
-4. Open **Options** and configure the gateway URL, API key, models, voice, and speed.
+- **Fast-start streaming pipeline**: the first batch covers 30 seconds so playback begins quickly; subsequent 2-minute batches prefetch LLM translations in the background while the current batch synthesizes speech.
+- **Natural Vietnamese + English code-switching**: built-in **KorvaTTS** (44.1 kHz, 10 preset voices) handles mixed technical terms cleanly on CPU without a GPU.
+- **In-player voice switching**: switch between all 10 voices directly inside the video player control panel and re-synthesize without re-translating.
+- **Automatic timeline & speech-rate sync**: measures actual WAV durations incrementally per voice (`[server, model, voice]`), calibrates future syllable budgets via EMA, fits playback speed naturally between `0.90×` and `1.15×` (pitch-preserved), and runs an 80 ms drift loop.
+- **Long-video stability**: sliding-window `<audio>` DOM pool keeps at most 4 active media elements around the playhead (avoiding Chrome's media-player cap), backed by a **128 MB** IndexedDB cache.
+- **Optional Fast Mode**: skips the secondary LLM review pass for maximum speed when using strong translation models.
+- **Interactive API docs**: Swagger UI at `http://127.0.0.1:18765/docs` and OpenAPI JSON at `/openapi.json`.
 
-The default settings are `https://api.xah.io/v1`, `deepseek-v4.1-flash`, `namth/grok-voice-latest`, `alloy`, and `1.2×`. Model and voice availability depends on the gateway account. API tests send real requests and may incur charges. See [TTS_API_SETUP.md](TTS_API_SETUP.md).
+## Built-in voices (`korvatts`)
 
-## How it works
+| Gender | Voice IDs |
+| :--- | :--- |
+| Female (5) | `khanh_vy` *(default)*, `bao_kim`, `ngoc_huyen`, `phuong_linh`, `quynh_nhu` |
+| Male (5) | `gia_bao`, `hoang_nam`, `huu_dat`, `quang_huy`, `thanh_phong` |
 
-![Video-to-dub pipeline and three practical cases: contextual idiom translation, long TTS timing, and IndexedDB reuse](docs/diagrams/dubbing-flow.svg)
+## Documentation & tuning
 
-## Use
-
-Open a Coursera or YouTube video with English captions, enable the site in **Options → Supported pages**, then start dubbing from the video player.
+See the [server guide](local-runtime/README.md) for native `uv` execution, environment variables (`SYNTHDUB_KORVA_STEPS`, `SYNTHDUB_TTS_THREADS`, `SYNTHDUB_PORT`, `SYNTHDUB_LOG_LEVEL`), benchmarks, Docker volumes, logs, and API endpoints.
 
 ## Development
 
@@ -46,19 +58,14 @@ npm ci --ignore-scripts
 make check
 ```
 
-`make check` runs syntax checks, TypeScript `checkJs`, and the Node test suite; it does not call paid APIs. `make start` runs checks and opens a dedicated Chrome profile. Chrome 137+ requires manually loading the unpacked extension through **Developer mode → Load unpacked**.
+`make check` runs JS/shell/Python syntax checks, TypeScript `checkJs`, Node unit tests, and Python server tests (all mocked, zero paid API calls). `make start` runs checks and opens an isolated Chrome profile.
 
-## Privacy and limitations
+## Privacy & security
 
-- Caption text is sent to the configured LLM gateway; translated text is sent to its TTS endpoint. The video and original audio are not uploaded.
-- The API key is stored in `chrome.storage.local`, not in server-side secret storage. Anyone with access to the Chrome profile can access it; use a dedicated key and avoid shared profiles.
-- Each sentence normally requires a TTS request. Provider pricing and data-retention policies apply.
-- The gateway must permit extension requests (CORS and host permissions). Closing the video tab cancels in-flight work.
-
-## Contributing
-
-Contributions are welcome. Run `make check` before submitting a pull request.
+- Server binds strictly to loopback (`127.0.0.1:18765`) and requires Bearer pairing token authentication.
+- Root `.env` stores only the pairing token (mode `0600`). LLM API keys stay in Chrome extension storage (unencrypted — protect your browser profile) and are forwarded per request without being persisted or logged by the gateway.
+- Non-loopback upstream endpoints must use HTTPS. Original video/audio is never uploaded.
 
 ## License
 
-[Apache-2.0](LICENSE). Third-party APIs and models have separate terms.
+[Apache-2.0](LICENSE). Third-party provider APIs and models have their own terms.
