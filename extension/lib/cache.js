@@ -6,7 +6,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
   const STORE = 'dubs';
   const DB_VERSION = 1;
   const MAX_RECORDS = 12;
-  const MAX_BYTES = 64 * 1024 * 1024;
+  const MAX_BYTES = 128 * 1024 * 1024;
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -15,22 +15,28 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' });
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
     });
   }
 
   /** Khoá cache */
-  function makeKey({ videoId, voice, planVersion, translationPromptVersion, apiBaseUrl, translationModel, ttsModel, ttsSpeed }) {
+  function makeKey({ videoId, voice, backendMode, planVersion, translationPromptVersion, viSyllablesPerSec, apiBaseUrl, llmBaseUrl, translationModel, ttsModel }) {
     return JSON.stringify([
       videoId,
       voice || 'default',
       planVersion || 'v1',
       translationPromptVersion || 'v1',
+      viSyllablesPerSec || 3.3,
       apiBaseUrl || '',
+      llmBaseUrl || '',
       translationModel || '',
       ttsModel || '',
-      ttsSpeed || 1,
+      backendMode || 'api',
     ]);
   }
 

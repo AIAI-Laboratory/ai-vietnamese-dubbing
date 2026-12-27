@@ -45,6 +45,18 @@ test('hạn mức âm tiết mượn khoảng lặng tới sát câu kế', () =
   assert.ok(Math.abs(second.windowEnd - 9.92) < 0.01, 'câu cuối có thể dùng thời gian còn lại của video');
 });
 
+test('chia phụ đề theo cửa sổ thời gian 2 phút và giữ nguyên thứ tự', () => {
+  const segments = [0, 20, 119, 120, 200, 239, 240].map((start, index) => ({
+    id: index + 1, start, end: start + 1,
+  }));
+  const batches = plan.chunkByDuration(segments, 120);
+
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(batches.map((batch) => batch.map((item) => item.id)))), [
+    [1, 2, 3], [4, 5, 6], [7],
+  ]);
+  assert.strictEqual(plan.chunkByDuration([], 120).length, 0);
+});
+
 test('câu phụ đề chồng thời gian không được cấp cửa sổ audio chồng lấn', () => {
   const built = plan.buildPlan(
     [cue(0, 5, 'First sentence.'), cue(4, 6, 'Second sentence.')],
@@ -193,4 +205,76 @@ test('glossary hợp lệ đi qua, mọi biến thể rỗng bị chặn', () =>
     true,
   );
   assert.strictEqual(plan.isUsableTerminology({ subject: 'X', terms: [] }), false);
+});
+
+test('chunkByDuration hỗ trợ firstBatchSeconds để phát câu đầu nhanh hơn', () => {
+  const segments = [0, 15, 29, 31, 90, 150, 155].map((start, index) => ({
+    id: index + 1, start, end: start + 1,
+  }));
+  const batches = plan.chunkByDuration(segments, 120, { firstBatchSeconds: 30 });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(batches.map((batch) => batch.map((item) => item.id)))),
+    [[1, 2, 3], [4, 5, 6], [7]],
+  );
+});
+
+test('câu trùng giây hoặc chồng lấp ngược vẫn có cửa sổ dương không bị nuốt', () => {
+  const built = plan.buildPlan(
+    [
+      cue(10, 12, 'First line.'),
+      cue(10, 11, 'Second line.'),
+      cue(10, 11.5, 'Third line.'),
+      cue(14, 16, 'Fourth line.'),
+    ],
+    20,
+    { viSyllablesPerSec: 3.3 },
+  );
+  assert.strictEqual(built.segments.length, 4);
+  assert.ok(built.stats.adjustedOverlaps >= 2);
+  for (let i = 0; i < built.segments.length; i++) {
+    const seg = built.segments[i];
+    assert.ok(seg.end > seg.start, `seg ${seg.id} end phải > start`);
+    assert.ok(seg.windowEnd > seg.start, `seg ${seg.id} windowEnd phải > start`);
+    if (i > 0) assert.ok(seg.start > built.segments[i - 1].start, `seg ${seg.id} start phải tăng dần`);
+  }
+});
+
+test('câu có số thập phân, tên file, code, và viết tắt không bị mất chữ hay cắt sai', () => {
+  const text = 'Welcome to Dr. Smith lecture on v2.5 using server.py and model.fit() vs. baseline e.g. U.S. data at 0.01 rate.';
+  const built = plan.buildPlan([cue(0, 12, text)], 15, { viSyllablesPerSec: 3.3 });
+  assert.strictEqual(built.segments.length, 1);
+  assert.strictEqual(built.segments[0].en, text);
+
+  const two = plan.buildPlan(
+    [cue(0, 10, 'First sentence uses 0.01 threshold. Second sentence checks server.py output!')],
+    12,
+    { viSyllablesPerSec: 3.3 },
+  );
+  assert.strictEqual(two.segments.length, 2);
+  assert.strictEqual(two.segments[0].en, 'First sentence uses 0.01 threshold.');
+  assert.strictEqual(two.segments[1].en, 'Second sentence checks server.py output!');
+});
+
+test('countViSyllables ước lượng sát hơn cho số liệu, phần trăm, đơn vị và từ viết tắt', () => {
+  const count = plan.countViSyllables('Tốc độ tăng 35.5% năm 2026 trên GPU với 100ms.');
+  assert.ok(count >= 19, `phải phản ánh đầy đủ số, %, đơn vị và GPU, nhận ${count}`);
+});
+
+test('parseTranslationResponse loại bỏ dòng dịch rỗng hoặc chỉ toàn khoảng trắng', () => {
+  const parsed = plan.parseTranslationResponse(JSON.stringify({
+    segments: [
+      { id: 1, vi: '  Xin chào.  ' },
+      { id: 2, vi: '' },
+      { id: 3, vi: '   \n\t  ' },
+    ],
+  }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(parsed)), [{ id: 1, vi: 'Xin chào.' }]);
+});
+
+test('rebalanceSegments cập nhật budget theo tốc độ mới mà không sửa dữ liệu gốc', () => {
+  const input = [{ id: 1, start: 0, end: 4, slot: 4, usableSlot: 5, budget: { target: 15, max: 21 } }];
+  const rebalanced = plan.rebalanceSegments(input, 3.0, 1.15);
+  assert.strictEqual(input[0].budget.target, 15);
+  assert.strictEqual(rebalanced[0].budget.target, 12);
+  assert.strictEqual(rebalanced[0].budget.max, Math.floor(5 * 3.0 * 1.15));
 });

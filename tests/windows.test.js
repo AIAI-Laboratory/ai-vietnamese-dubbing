@@ -46,9 +46,11 @@ test('cửa sổ về sai thứ tự vẫn được xếp lại đúng', () => {
   assert.strictEqual(windows.pick(list, 40).id, 'b');
 });
 
-test('tăng tốc nhẹ audio dài để vừa cửa sổ, không làm chậm audio ngắn', () => {
+test('tự fit audio ngắn/dài vào khe thời gian trong giới hạn chất lượng', () => {
   assert.strictEqual(windows.fitRate(4.2, 4), 1.05);
-  assert.strictEqual(windows.fitRate(3, 4), 1);
+  assert.strictEqual(windows.fitRate(3, 4), 0.75, 'audio ngắn được làm chậm để giảm khoảng trống');
+  assert.strictEqual(windows.fitRate(1, 2), 0.5, 'ví dụ 1 giây audio trong khe 2 giây được fit vừa khe');
+  assert.strictEqual(windows.fitRate(0.5, 4), 0.5, 'không làm chậm quá ngưỡng 0.5×');
   assert.strictEqual(windows.fitRate(8, 4), 1.15, 'không vượt ngưỡng tăng tốc an toàn');
   assert.strictEqual(windows.fitRate(NaN, 4), 1);
   assert.strictEqual(windows.fitRate(4, 0), 1);
@@ -90,6 +92,20 @@ test('đường bao thiếu, hỏng hoặc rỗng đều thành null', () => {
   assert.strictEqual(windows.decodeEnvelope({ data: 'AAAA' }), null);
   assert.strictEqual(windows.decodeEnvelope({ fps: 20, data: '' }), null);
   assert.strictEqual(windows.decodeEnvelope({ fps: 20, data: '!!!not base64!!!' }), null);
+});
+
+test('pick vẫn tìm đúng cửa sổ bao ngoài khi có cửa sổ ngắn hoặc rỗng nằm lồng bên trong', () => {
+  const nested = [
+    { startSec: 10, endSec: 20, id: 'outer' },
+    { startSec: 12, endSec: 12, id: 'zero' },
+    { startSec: 14, endSec: 16, id: 'inner' },
+    { startSec: 20, endSec: 25, id: 'next' },
+  ];
+  assert.strictEqual(windows.pick(nested, 11).id, 'outer');
+  assert.strictEqual(windows.pick(nested, 12.5).id, 'outer');
+  assert.strictEqual(windows.pick(nested, 15).id, 'inner');
+  assert.strictEqual(windows.pick(nested, 18).id, 'outer');
+  assert.strictEqual(windows.pick(nested, 21).id, 'next');
 });
 
 test('cửa sổ cũ trong cache phủ cả video vẫn dùng được', () => {

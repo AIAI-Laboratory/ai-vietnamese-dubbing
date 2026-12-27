@@ -38,11 +38,11 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
   }
 
   /** Tier 1 */
-  async function fetchTrackCues(video) {
+  async function fetchTrackCues(video, signal) {
     const el = findEnglishTrackEl(video);
-    if (!el || !el.src) return null;
+    if (!el || !el.src || signal?.aborted) return null;
     try {
-      const res = await fetch(el.src, { credentials: 'omit' });
+      const res = await fetch(el.src, { credentials: 'omit', ...(signal ? { signal } : {}) });
       if (!res.ok) return null;
       const text = await res.text();
       const cues = parseVtt(text);
@@ -53,7 +53,8 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
   }
 
   /** Tier 2 */
-  async function readLiveTextTrackCues(video, timeoutMs = 3000) {
+  async function readLiveTextTrackCues(video, timeoutMs = 3000, signal) {
+    if (signal?.aborted) return null;
     const tracks = [...video.textTracks].filter(
       (t) => t.kind === 'captions' || t.kind === 'subtitles'
     );
@@ -63,19 +64,26 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     if (track.mode === 'disabled') track.mode = 'hidden';
 
     const deadline = Date.now() + timeoutMs;
-    while ((!track.cues || track.cues.length === 0) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 150));
+    try {
+      while ((!track.cues || track.cues.length === 0) && Date.now() < deadline) {
+        if (signal?.aborted) return null;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      if (signal?.aborted) return null;
+      const cues = track.cues
+        ? [...track.cues].map((c) => ({ start: c.startTime, end: c.endTime, text: stripTags(c.text) }))
+        : [];
+      return cues.length ? cues : null;
+    } finally {
+      track.mode = prevMode;
     }
-    const cues = track.cues
-      ? [...track.cues].map((c) => ({ start: c.startTime, end: c.endTime, text: stripTags(c.text) }))
-      : [];
-    track.mode = prevMode;
-    return cues.length ? cues : null;
   }
 
   /** Lấy cue tiếng Anh cho video hiện tại. */
-  async function getEnglishCues(video) {
-    return (await fetchTrackCues(video)) || (await readLiveTextTrackCues(video));
+  async function getEnglishCues(video, signal) {
+    const fetched = await fetchTrackCues(video, signal);
+    if (signal?.aborted) return null;
+    return fetched || (await readLiveTextTrackCues(video, 3000, signal));
   }
 
   DUB.vtt = { parseVtt, findEnglishTrackEl, fetchTrackCues, readLiveTextTrackCues, getEnglishCues, stripTags };

@@ -63,6 +63,36 @@ test('mốc thời gian của bảng transcript', () => {
   }
 });
 
+test('YouTube transcript mới dùng view-model timestamp và text selectors', () => {
+  const sites = loadAt('https://www.youtube.com/watch?v=x');
+  const segment = {
+    querySelector(selector) {
+      if (selector.includes('.ytwTranscriptSegmentViewModelTimestamp')) return { textContent: '0:21' };
+      if (selector.includes('span[role="text"]')) return { textContent: "On December 23, @TeksEdge posted about a new set of results." };
+      return null;
+    },
+  };
+  const rows = sites.readTranscriptRows({ querySelectorAll: () => [segment] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rows)), [
+    { time: '0:21', text: "On December 23, @TeksEdge posted about a new set of results." },
+  ]);
+});
+
+test('transcript text fallback joins wrapped lines and keeps timestamp boundaries', () => {
+  const sites = loadAt('https://www.youtube.com/watch?v=x');
+  const rows = sites.transcriptRowsFromText([
+    'Transcript',
+    'Search transcript',
+    '0:21 On December 23, @TeksEdge posted',
+    'about a new set of results.',
+    '0:29 Have we been blaming our local models?',
+  ].join('\n'));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rows)), [
+    { time: '0:21', text: 'On December 23, @TeksEdge posted about a new set of results.' },
+    { time: '0:29', text: 'Have we been blaming our local models?' },
+  ]);
+});
+
 test('dòng transcript thành cue liên tục, dòng cuối kéo tới hết video', () => {
   const sites = loadAt('https://www.youtube.com/watch?v=x');
   const cues = sites.segmentsToCues(
@@ -87,6 +117,28 @@ test('dòng cuối vẫn có độ dài dương khi thiếu thời lượng vide
   const sites = loadAt('https://www.youtube.com/watch?v=x');
   const [cue] = sites.segmentsToCues([{ time: '1:00', text: 'chỉ một dòng' }], undefined);
   assert.ok(cue.end > cue.start, `end (${cue.end}) phải lớn hơn start (${cue.start})`);
+});
+
+test('các dòng transcript trùng cùng giây được chia đều tăng dần, không chồng lấp', () => {
+  const sites = loadAt('https://www.youtube.com/watch?v=x');
+  const cues = sites.segmentsToCues(
+    [
+      { time: '0:10', text: 'line A' },
+      { time: '0:10', text: 'line B' },
+      { time: '0:10', text: 'line C' },
+      { time: '0:16', text: 'line D' },
+    ],
+    20,
+  );
+  assert.strictEqual(cues.length, 4);
+  assert.strictEqual(cues[0].start, 10);
+  assert.strictEqual(cues[0].end, 12);
+  assert.strictEqual(cues[1].start, 12);
+  assert.strictEqual(cues[1].end, 14);
+  assert.strictEqual(cues[2].start, 14);
+  assert.strictEqual(cues[2].end, 16);
+  assert.strictEqual(cues[3].start, 16);
+  assert.strictEqual(cues[3].end, 20);
 });
 
 test('nhận ra bảng transcript đang ở tiếng Việt', () => {

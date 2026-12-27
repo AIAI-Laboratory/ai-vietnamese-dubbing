@@ -6,22 +6,40 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
   const STRETCH_MAX = 1.15;
   const BORROW_GAP_SEC = 0.08;
   const ROOMY_RATIO = 0.75;
-  const DEFAULT_RATE = 3.8;
+  const DEFAULT_RATE = 3.3;
   const MAX_SENTENCE_CHARS = 300;
   const RATE_MIN = 2.0;
   const RATE_MAX = 6.0;
-  const RATE_ALPHA = 0.3;
+  const RATE_ALPHA = 0.45;
 
   const VI_MARKS = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
 
-  /** Ước lượng âm tiết tiếng Việt; thuật ngữ tiếng Anh giữ nguyên tính thô theo độ dài. */
+  /** Ước lượng âm tiết tiếng Việt; thuật ngữ Anh, số liệu, phần trăm và từ viết tắt tính sát thời lượng đọc thật. */
   function countViSyllables(text) {
     let n = 0;
     for (const tok of String(text).split(/\s+/)) {
-      const w = tok.replace(/[^\p{L}\p{N}]/gu, '');
+      const raw = tok.trim();
+      if (!raw) continue;
+      if (/\d/.test(raw)) {
+        const digits = (raw.match(/\d/g) || []).length;
+        const hasDecimal = /\d[.,]\d/.test(raw);
+        const hasPct = /%/.test(raw);
+        const hasUnit = /\d[a-zA-Z]{1,4}\b/.test(raw);
+        n += Math.max(1, Math.ceil(digits * 1.3))
+          + (hasDecimal ? 1 : 0)
+          + (hasPct ? 2 : 0)
+          + (hasUnit ? 2 : 0);
+        continue;
+      }
+      const w = raw.replace(/[^\p{L}\p{N}]/gu, '');
       if (!w) continue;
-      const isEnglish = !VI_MARKS.test(w) && /^[a-zA-Z]+$/.test(w) && w.length > 4;
-      n += isEnglish ? Math.ceil(w.length / 3) : 1;
+      if (!VI_MARKS.test(w) && /^[A-Z]{2,6}$/.test(w)) {
+        n += Math.min(w.length, 4);
+      } else if (!VI_MARKS.test(w) && /^[a-zA-Z]+$/.test(w) && w.length > 4) {
+        n += Math.ceil(w.length / 3);
+      } else {
+        n += 1;
+      }
     }
     return n;
   }
@@ -41,10 +59,10 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
         boundary = flat.lastIndexOf(' ', limit);
       }
       if (boundary <= cursor) boundary = limit;
-      while (boundary > cursor && /\\s/.test(flat[boundary - 1])) boundary--;
+      while (boundary > cursor && /\s/.test(flat[boundary - 1])) boundary--;
       ranges.push([cursor, boundary]);
       cursor = boundary;
-      while (cursor < end && /\\s/.test(flat[cursor])) cursor++;
+      while (cursor < end && /\s/.test(flat[cursor])) cursor++;
     }
     if (cursor < end) ranges.push([cursor, end]);
     return ranges;
@@ -96,16 +114,19 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       }
     }
 
-    const re = /[^.!?]*[.!?]+["')\]]*(?:\s+|$)/g;
+    const ABBREV_RE = /(?:^|[\s([."'])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|Ph\.D|etc|e\.g|i\.e|vs|Fig|No|Inc|Ltd|Co|Corp|St|Ave|Blvd|[A-Z])\.$/i;
+    const boundaryRe = /[.!?]+["')\]]*(?=\s+|$)/g;
     let m;
     let lastEnd = 0;
-    while ((m = re.exec(flat)) !== null) {
-      const raw = m[0];
-      const text = raw.trim();
-      if (!text) continue;
-      const start = m.index + (raw.length - raw.trimStart().length);
-      appendRange(start, start + text.length);
-      lastEnd = m.index + raw.length;
+    while ((m = boundaryRe.exec(flat)) !== null) {
+      const endIdx = m.index + m[0].length;
+      const candidate = flat.slice(lastEnd, endIdx);
+      if (m[0].startsWith('.') && !m[0].startsWith('..') && ABBREV_RE.test(candidate.trimEnd())) {
+        continue;
+      }
+      appendRange(lastEnd, endIdx);
+      lastEnd = endIdx;
+      while (lastEnd < flat.length && /\s/.test(flat[lastEnd])) lastEnd++;
     }
 
     appendRange(lastEnd, flat.length);
@@ -131,8 +152,37 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
         ...cue,
         start: Math.max(0, cue.start),
         end: Math.min(duration, cue.end),
-      }));
+      }))
+      .sort((a, b) => (a.start - b.start) || (a.end - b.end));
     const sentences = cuesToSentences(boundedCues);
+    let adjustedOverlaps = 0;
+    for (let i = 0; i < sentences.length; ) {
+      let j = i + 1;
+      while (j < sentences.length && sentences[j].start <= sentences[i].start) j++;
+      if (j - i > 1) {
+        const runStart = sentences[i].start;
+        let maxEnd = sentences[i].end;
+        for (let k = i + 1; k < j; k++) {
+          if (sentences[k].end > maxEnd) maxEnd = sentences[k].end;
+        }
+        const nextDistinct = j < sentences.length ? sentences[j].start : duration;
+        const runLimit = nextDistinct > runStart ? nextDistinct : Math.min(duration, Math.max(maxEnd, runStart + 0.5 * (j - i)));
+        const span = Math.max(0, runLimit - runStart);
+        if (span > 0) {
+          const step = span / (j - i);
+          for (let k = i; k < j; k++) {
+            const idx = k - i;
+            sentences[k].start = Math.min(duration, +(runStart + step * idx).toFixed(3));
+            const nextBound = +(runStart + step * (idx + 1)).toFixed(3);
+            if (sentences[k].end <= sentences[k].start) {
+              sentences[k].end = Math.min(duration, Math.max(sentences[k].start + 0.1, nextBound));
+            }
+          }
+          adjustedOverlaps += (j - i) - 1;
+        }
+      }
+      i = j;
+    }
     const segments = sentences
       .map((s, i) => {
         const slot = +(s.end - s.start).toFixed(3);
@@ -156,7 +206,7 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
           budget: { target, max },
         };
       })
-      .filter((segment) => segment.end > segment.start)
+      .filter((segment) => segment.end > segment.start && segment.windowEnd > segment.start)
       .map((segment, i) => ({ ...segment, id: i + 1 }));
 
     const totalSlot = +segments.reduce((a, g) => a + g.slot, 0).toFixed(2);
@@ -173,12 +223,35 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
       stats: {
         cues: cues.length,
         sentences: segments.length,
+        adjustedOverlaps,
         totalSlotSec: totalSlot,
         anchorsExact: segments.filter((g) => g.anchorExact).length,
         totalTargetSyllables: segments.reduce((a, g) => a + g.budget.target, 0),
       },
       segments,
     };
+  }
+
+  /** Group subtitle segments by their timeline duration for progressive long-video jobs. */
+  function chunkByDuration(segments, durationSeconds = 120, options = {}) {
+    const limit = Math.max(30, Number(durationSeconds) || 120);
+    const hasFirstLimit = options && Number.isFinite(Number(options.firstBatchSeconds)) && Number(options.firstBatchSeconds) > 0;
+    const firstLimit = hasFirstLimit ? Math.max(15, Number(options.firstBatchSeconds)) : limit;
+    const batches = [];
+    let batch = [];
+    let batchStart = null;
+    for (const segment of segments || []) {
+      const start = Number(segment.start) || 0;
+      const activeLimit = batches.length === 0 ? firstLimit : limit;
+      if (batch.length && start - batchStart >= activeLimit) {
+        batches.push(batch);
+        batch = [];
+      }
+      if (!batch.length) batchStart = start;
+      batch.push(segment);
+    }
+    if (batch.length) batches.push(batch);
+    return batches;
   }
 
   /** Pack segments within independent input, output and row-count budgets. */
@@ -454,8 +527,13 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     const arr = Array.isArray(data) ? data : (data && Array.isArray(data.segments) ? data.segments : null);
     if (!arr) throw new Error('Phản hồi không có mảng "segments"');
     return arr
-      .filter((r) => r && (typeof r.id === 'number' || typeof r.id === 'string') && typeof r.vi === 'string')
-      .map((r) => ({ id: +r.id, vi: r.vi }));
+      .filter((r) => (
+        r
+        && (typeof r.id === 'number' || typeof r.id === 'string')
+        && typeof r.vi === 'string'
+        && r.vi.trim().length > 0
+      ))
+      .map((r) => ({ id: +r.id, vi: r.vi.trim() }));
   }
 
   /** Glossary có thực sự dùng được không. */
@@ -497,9 +575,26 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     return { rows, overflow, overflowCount: overflow.length, total: rows.length };
   }
 
+  /** Recalculate target/max syllable budgets for segments using an updated speaking rate. */
+  function rebalanceSegments(segments, viSyllablesPerSec, stretchMax = STRETCH_MAX) {
+    const rate = Number(viSyllablesPerSec) || DEFAULT_RATE;
+    const stretch = Number(stretchMax) || STRETCH_MAX;
+    return (segments || []).map((segment) => {
+      const slot = Number.isFinite(segment.slot) ? segment.slot : Math.max(0, segment.end - segment.start);
+      const usable = Number.isFinite(segment.usableSlot) ? segment.usableSlot : slot;
+      return {
+        ...segment,
+        budget: {
+          target: Math.round(slot * rate),
+          max: Math.max(1, Math.floor(usable * rate * stretch)),
+        },
+      };
+    });
+  }
+
   DUB.plan = {
     STRETCH_MIN, STRETCH_MAX, DEFAULT_RATE,
-    countViSyllables, buildPlan, chunkSegments, nextCalibratedRate,
+    countViSyllables, buildPlan, rebalanceSegments, chunkSegments, chunkByDuration, nextCalibratedRate,
     isUsableTerminology,
     buildTerminologySystemPrompt, buildTerminologyUserPrompt, buildTerminologyRetryUserPrompt,
     parseTerminologyResponse,

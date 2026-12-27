@@ -2,10 +2,28 @@
 var DUB = globalThis.DUB || (globalThis.DUB = {});
 
 (function () {
-  /** Cửa sổ phủ mốc thời gian này, hoặc null nếu chưa tổng hợp tới. */
+  /** Cửa sổ phủ mốc thời gian này (tìm kiếm nhị phân trên mảng đã sắp xếp), hoặc null nếu chưa tổng hợp tới. */
   function pick(windows, seconds) {
-    for (const win of windows) {
+    if (!Array.isArray(windows) || !windows.length || !Number.isFinite(seconds)) return null;
+    let lo = 0;
+    let hi = windows.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (windows[mid].startSec <= seconds) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (candidate >= 0) {
+      const win = windows[candidate];
       if (seconds >= win.startSec && seconds < win.endSec) return win;
+      for (let i = candidate - 1; i >= 0; i--) {
+        const w = windows[i];
+        if (seconds >= w.startSec && seconds < w.endSec) return w;
+      }
     }
     return null;
   }
@@ -38,12 +56,13 @@ var DUB = globalThis.DUB || (globalThis.DUB = {});
     return win.duck.bytes[index] / 255;
   }
 
-  /** Tăng tốc vừa đủ để audio TTS lọt vào cửa sổ, không làm chậm câu ngắn. */
-  function fitRate(audioDuration, availableDuration, maxRate = 1.15) {
+  /** Fit audio dài/ngắn vào khe thời gian; giới hạn 0.5× để không kéo giọng quá mức. */
+  function fitRate(audioDuration, availableDuration, maxRate = 1.15, minRate = 0.5) {
     if (!Number.isFinite(audioDuration) || audioDuration <= 0
       || !Number.isFinite(availableDuration) || availableDuration <= 0) return 1;
-    const cap = Number.isFinite(maxRate) && maxRate >= 1 ? maxRate : 1.15;
-    return Math.max(1, Math.min(cap, audioDuration / availableDuration));
+    const high = Number.isFinite(maxRate) && maxRate >= 1 ? maxRate : 1.15;
+    const low = Number.isFinite(minRate) && minRate > 0 && minRate <= 1 ? minRate : 0.5;
+    return Math.max(low, Math.min(high, audioDuration / availableDuration));
   }
 
   /** Vị trí phát trong cửa sổ ứng với một mốc thời gian của video. */
