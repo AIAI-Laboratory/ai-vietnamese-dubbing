@@ -3,3 +3,13 @@ node_modules/
 *.log
 .DS_Store
 coverage/
+.venv/
+__pycache__/
+*.py[cod]
+local-runtime/models/
+local-runtime/logs/
+local-runtime/endpoints.json
+local-runtime/data/
+*.gguf
+*.onnx
+*.safetensors

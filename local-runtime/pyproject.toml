@@ -1,0 +1,11 @@
+[project]
+name = "synthdub-local-runtime"
+version = "0.1.0"
+description = "Loopback-only SynthDub gateway and local KorvaTTS ONNX runtime"
+requires-python = ">=3.11"
+dependencies = [
+  "korvatts",
+]
+
+[tool.uv]
+package = false
