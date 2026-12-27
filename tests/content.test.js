@@ -57,7 +57,10 @@ function makeElement(tag = 'div') {
       el.parentElement = null;
     },
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-    removeEventListener() {},
+    removeEventListener(type, fn) {
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter((item) => item !== fn);
+    },
     getBoundingClientRect() { return { top: 0, left: 0, right: 800, bottom: 450, width: 800, height: 450 }; },
     closest() { return null; },
     querySelector(selector) {
@@ -75,8 +78,15 @@ function makeElement(tag = 'div') {
   return el;
 }
 
-function loadContentScript({ supportedSites } = {}) {
+function loadContentScript({ supportedSites, llmBaseUrl = '', availableVoices = [] } = {}) {
   const created = [];
+  const payloadMaps = new Set();
+  class TrackingMap extends Map {
+    set(key, value) {
+      if (value && typeof value === 'object' && typeof value.base64 === 'string') payloadMaps.add(this);
+      return super.set(key, value);
+    }
+  }
   const video = makeElement('video');
   video.duration = 600;
   video.paused = false;
@@ -110,7 +120,7 @@ function loadContentScript({ supportedSites } = {}) {
     },
     AbortController,
     Audio: class { constructor(src) { this.src = src; } play() { return Promise.resolve(); } addEventListener() {} },
-    Math, Date, JSON, Promise, Error, Number, Object, Array, Set, Map, RegExp, String, Boolean,
+    Math, Date, JSON, Promise, Error, Number, Object, Array, Set, Map: TrackingMap, RegExp, String, Boolean,
     isNaN, parseInt, parseFloat, encodeURIComponent, decodeURIComponent,
     ResizeObserver: class { observe() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -143,13 +153,19 @@ function loadContentScript({ supportedSites } = {}) {
       id: 'test-extension',
       async sendMessage(msg) {
         if (msg.type === 'GET_CONTENT_SETTINGS') {
-          return { ok: true, settings: { voice: 'alloy', dubVolume: 1, bedVolume: 1, viSyllablesPerSec: 3.8, planVersion: 'shared-api-gateway-v3', subtitlesOn: false, subtitlesEnOn: true, supportedSites } };
+          return { ok: true, settings: { voice: 'alloy', dubVolume: 1, bedVolume: 1, viSyllablesPerSec: 3.3, planVersion: 'shared-api-gateway-v4', subtitlesOn: false, subtitlesEnOn: true, supportedSites, llmBaseUrl, availableVoices } };
         }
         return { ok: true };
       },
       connect() {
         const port = {
           postMessage(msg) { port.sent.push(msg); },
+          disconnect() {
+            if (port.disconnected) return;
+            port.disconnected = true;
+            port.__disconnect?.();
+          },
+          disconnected: false,
           sent: [],
           onMessage: { addListener(fn) { port.__deliver = fn; } },
           onDisconnect: { addListener(fn) { port.__disconnect = fn; } },
@@ -164,7 +180,7 @@ function loadContentScript({ supportedSites } = {}) {
   for (const file of ['lib/config.js', 'lib/vtt.js', 'lib/sites.js', 'lib/windows.js', 'lib/cache.js', 'content/content.js']) {
     vm.runInContext(fs.readFileSync(path.join(EXT, file), 'utf8'), context, { filename: file });
   }
-  return { context, video, ports, created, body };
+  return { context, video, ports, created, body, payloadMaps };
 }
 
 test('site bị tắt thì không gắn nút dubbing', async () => {
@@ -255,6 +271,28 @@ test('cửa sổ đầu về là dựng được audio và chuyển sang trạng
   assert.match(audios[0].src, /^blob:/, 'audio phải trỏ vào blob đã tạo');
 });
 
+test('video dừng ở câu chưa có audio TTS rồi tự chạy khi cửa sổ đó sẵn sàng', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  const plan = { segments: [
+    { id: 1, start: 0, end: 2, windowEnd: 1.8, en: 'First.' },
+    { id: 2, start: 2, end: 4, windowEnd: 4, en: 'Second.' },
+  ] };
+  port.__deliver(windowMessage(0, 0, 1.8, { plan, subtitles: [] }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  harness.video.currentTime = 2.1;
+  tick(harness.context);
+  assert.strictEqual(harness.video.paused, true, 'không được chạy im qua câu đang tổng hợp');
+
+  port.__deliver(windowMessage(1, 2, 4));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(harness.video.paused, false, 'video phải tiếp tục khi audio câu đó về');
+  const audios = harness.created.filter((el) => el.tagName === 'AUDIO');
+  assert.strictEqual(audios.length, 2);
+  assert.strictEqual(audios[1].paused, false, 'audio mới phải được đồng bộ khi video chạy lại');
+});
+
 test('audio dài tự tăng tốc vừa phải để khớp cửa sổ phát', async () => {
   const harness = loadContentScript();
   const port = await startJob(harness);
@@ -311,7 +349,7 @@ test('DONE không kèm audio nói rõ là lệch phiên bản, không đứng im
   port.__deliver({ type: 'DONE', plan: PLAN, subtitles: SUBTITLES, windows: [] });
   await new Promise((r) => setTimeout(r, 10));
 
-  assert.match(panelText(harness), /TTS API không trả audio/);
+  assert.match(panelText(harness), /TTS không trả audio/);
 });
 
 test('job lỗi hiện thông báo thay vì im lặng', async () => {
@@ -331,6 +369,23 @@ test('worker mất kết nối thì content thoát loading và trả video về'
   await new Promise((r) => setTimeout(r, 5));
   assert.strictEqual(statusOf(harness), 'error');
   assert.strictEqual(harness.video.paused, false);
+});
+
+test('rời sang video khác thì content ngắt job cũ ngay', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  harness.context.location.href = 'https://www.coursera.org/learn/abc/lecture/NEW/name';
+  harness.context.location.pathname = '/learn/abc/lecture/NEW/name';
+  tick(harness.context);
+  assert.strictEqual(port.disconnected, true, 'port của video cũ phải đóng khi route đổi');
+});
+
+test('video kết thúc thì dừng job đang chạy và đóng port', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  harness.video.listeners.ended[0]();
+  assert.strictEqual(port.disconnected, true, 'không tiếp tục dịch/TTS sau khi video kết thúc');
+  assert.match(panelText(harness), /video kết thúc/);
 });
 
 test('tiến độ của phần còn lại không mở lại bảng khi đã phát được', async () => {
@@ -397,6 +452,30 @@ test('đèn không được xanh lá khi job còn đang chạy', async () => {
   port.__deliver({ type: 'DONE', plan: PLAN, subtitles: SUBTITLES, windows: [], overflowSegmentIds: [] });
   await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(statusOf(harness), 'ready');
+});
+
+test('payload audio trong memory được giải phóng khi job hoàn tất', async () => {
+  const harness = loadContentScript();
+  harness.context.DUB.cache.get = async () => null;
+  harness.context.DUB.cache.put = async () => {};
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 36, { plan: PLAN, subtitles: SUBTITLES }));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal([...harness.payloadMaps][0]?.size, 1);
+  port.__deliver({ type: 'DONE', plan: PLAN, translated: [], subtitles: SUBTITLES, windows: [] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal([...harness.payloadMaps][0]?.size, 0);
+});
+
+test('cache key nhận endpoint LLM để provider khác không dùng lại audio cũ', async () => {
+  const harness = loadContentScript({ llmBaseUrl: 'https://provider.example/v1' });
+  let keyParts;
+  harness.context.DUB.cache.get = async (parts) => { keyParts = parts; return null; };
+  await startJob(harness);
+
+  assert.equal(keyParts?.llmBaseUrl, 'https://provider.example/v1');
 });
 
 test('bản ghi cache rỗng audio không được coi là đã xong', async () => {
@@ -496,4 +575,190 @@ test('job lỗi thì trả video chạy tiếp, không để treo ở trạng th
   await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(harness.video.paused, false, 'lỗi thì phải cho xem tiếp bản gốc');
   assert.strictEqual(statusOf(harness), 'error');
+});
+
+test('video dài giới hạn số thẻ audio live trong DOM và tự hydrate lại khi tua', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  const segments = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1, start: i * 5, end: (i + 1) * 5, windowEnd: (i + 1) * 5, en: `Sentence ${i + 1}.`,
+  }));
+  for (let i = 0; i < 10; i++) {
+    port.__deliver(windowMessage(i, i * 5, (i + 1) * 5, i === 0 ? { plan: { segments }, subtitles: [] } : {}));
+  }
+  await new Promise((r) => setTimeout(r, 15));
+
+  const liveCount = () => harness.body.children.filter((el) => el.tagName === 'AUDIO').length;
+  assert.ok(liveCount() <= 4, `chỉ giữ tối đa 4 thẻ audio live, thực tế=${liveCount()}`);
+
+  harness.video.currentTime = 41;
+  harness.video.listeners.seeked[0]();
+  assert.ok(liveCount() <= 4, `sau khi tua vẫn phải giữ tối đa 4 thẻ audio live, thực tế=${liveCount()}`);
+});
+
+test('câu ngắn không bị kéo chậm dưới 0.90x để tránh giọng lờ đờ', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 10, { plan: PLAN, subtitles: SUBTITLES }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const audio = harness.created.find((el) => el.tagName === 'AUDIO');
+  audio.duration = 2.0;
+  audio.listeners.loadedmetadata[0]();
+  assert.strictEqual(audio.playbackRate, 0.9);
+});
+
+test('populateVoiceSelect mở dropdown khi server trả nhiều giọng', async () => {
+  const harness = loadContentScript({ availableVoices: ['khanh_vy', 'quang_huy', 'bao_kim'] });
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 5, { plan: PLAN, subtitles: SUBTITLES }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const controls = harness.created.find((el) => el.className === 'ldub-controls');
+  const sel = controls.__found.get('.ldub-voice');
+  assert.strictEqual(sel.disabled, false);
+  assert.ok(sel.children.length >= 3);
+});
+
+test('tryLoadFromCache nhận diện được cache theo mảng windows', async () => {
+  const harness = loadContentScript();
+  harness.context.DUB.cache.get = async () => ({
+    windows: [{ index: 0, startSec: 0, endSec: 4, base64: btoa('audio-gia') }],
+  });
+  tick(harness.context);
+  await new Promise((r) => setTimeout(r, 20));
+  const dubButton = harness.created.find(
+    (el) => el.tagName === 'BUTTON' && /ldub-btn/.test(el.className) && el.listeners.click,
+  );
+  assert.match(dubButton.title, /Xem lại/);
+});
+
+test('popover có công tắc phụ đề tiếng Anh và nút đóng thông báo', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 5, { plan: PLAN, subtitles: SUBTITLES }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const overlay = harness.created.find((el) => el.className === 'ldub-overlay');
+  const closeBtn = overlay.__found.get('.ldub-panel-close');
+  const panel = overlay.__found.get('.ldub-panel');
+  panel.hidden = false;
+  closeBtn.listeners.click[0]();
+  assert.strictEqual(panel.hidden, true);
+
+  const controls = harness.created.find((el) => el.className === 'ldub-controls');
+  const ccEn = controls.__found.get('.ldub-cc-en');
+  assert.ok(ccEn && Array.isArray(ccEn.listeners.change));
+});
+
+test('câu dài đang đọc dở trong khoảng lặng không bị cắt ngang ở endSec', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  const plan = {
+    segments: [
+      { id: 1, start: 0, end: 3, windowEnd: 3, en: 'First long.' },
+      { id: 2, start: 6, end: 9, windowEnd: 9, en: 'Second.' },
+    ],
+  };
+  port.__deliver(windowMessage(0, 0, 3, { plan, subtitles: [], durationSec: 4.0 }));
+  port.__deliver(windowMessage(1, 6, 9, { durationSec: 2.5 }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const audios = harness.created.filter((el) => el.tagName === 'AUDIO');
+  const first = audios[0];
+  first.duration = 4.0;
+  first.paused = false;
+  first.ended = false;
+  first.currentTime = 3.2;
+  harness.video.paused = false;
+  harness.video.currentTime = 3.5;
+
+  const runSync = () => tick(harness.context);
+  runSync();
+  assert.strictEqual(first.paused, false, 'đang đọc nốt đuôi câu trong khoảng lặng thì không được pause');
+});
+
+test('câu dài tràn <= 0.65s sang câu sau đọc nốt đuôi rồi câu sau phát từ 0', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  const plan = {
+    segments: [
+      { id: 1, start: 0, end: 4, windowEnd: 4, en: 'First long.' },
+      { id: 2, start: 4, end: 8, windowEnd: 8, en: 'Second.' },
+    ],
+  };
+  port.__deliver(windowMessage(0, 0, 4, { plan, subtitles: [], durationSec: 4.5 }));
+  port.__deliver(windowMessage(1, 4, 8, { durationSec: 3.0 }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const audios = harness.created.filter((el) => el.tagName === 'AUDIO');
+  const first = audios[0];
+  const second = audios[1];
+  first.duration = 4.5;
+  first.playbackRate = 1.125;
+  first.paused = false;
+  first.ended = false;
+  first.currentTime = 4.0;
+  second.duration = 3.0;
+  second.paused = true;
+  second.ended = false;
+  harness.video.paused = false;
+  harness.video.currentTime = 4.1;
+
+  const runSync = () => tick(harness.context);
+  runSync();
+  assert.strictEqual(first.paused, false, 'phải cho đọc nốt vài chữ cuối <= 0.65s');
+
+  first.ended = true;
+  first.paused = true;
+  harness.video.currentTime = 4.5;
+  runSync();
+  assert.strictEqual(second.paused, false, 'câu sau phải bắt đầu phát ngay khi câu trước hết');
+  assert.strictEqual(second.currentTime, 0, 'câu sau phải bắt đầu từ 0 thay vì mất đầu câu');
+});
+
+test('releaseHold gỡ listener play và không tắt vĩnh viễn synthesis hold', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  assert.strictEqual(harness.video.paused, true);
+  assert.strictEqual((harness.video.listeners.play || []).length, 1);
+
+  harness.video.listeners.play[0]({});
+  assert.strictEqual((harness.video.listeners.play || []).length, 0, 'listener play phải được gỡ sau khi người dùng release');
+
+  const plan = {
+    segments: [
+      { id: 1, start: 0, end: 4, windowEnd: 4, en: 'One.' },
+      { id: 2, start: 4, end: 8, windowEnd: 8, en: 'Two.' },
+    ],
+  };
+  port.__deliver(windowMessage(0, 0, 4, { plan, subtitles: [] }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  harness.video.paused = false;
+  harness.video.currentTime = 4.5;
+  tick(harness.context);
+  assert.strictEqual(harness.video.paused, true, 'gặp câu 2 chưa tổng hợp vẫn phải hold lại được');
+});
+
+test('loadedmetadata tự phát lại cửa sổ đang active và drift sync chờ readyState >= 2', async () => {
+  const harness = loadContentScript();
+  const port = await startJob(harness);
+  port.__deliver(windowMessage(0, 0, 6, { plan: PLAN, subtitles: SUBTITLES, durationSec: 4.0 }));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const audio = harness.created.find((el) => el.tagName === 'AUDIO');
+  audio.paused = true;
+  audio.ended = false;
+  audio.readyState = 0;
+  harness.video.paused = false;
+  harness.video.currentTime = 2.0;
+
+  audio.listeners.loadedmetadata[0]();
+  assert.strictEqual(audio.paused, false, 'loadedmetadata phải resume audio nếu video đang chạy');
+
+  audio.currentTime = 0.2;
+  audio.readyState = 0;
+  tick(harness.context);
+  assert.strictEqual(audio.currentTime, 0.2, 'không seek cưỡng bức khi readyState < 2');
 });
