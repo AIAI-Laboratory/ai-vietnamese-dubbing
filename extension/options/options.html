@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d1728">
+  <meta name="theme-color" content="#101827">
   <title>Cài đặt — SynthDub</title>
   <script src="../lib/theme.js"></script>
   <link rel="stylesheet" href="../ui/tokens.css">
@@ -13,10 +13,12 @@
 <body>
   <div class="page-shell">
     <header class="app-header">
-      <div class="brand-lockup">
+      <a class="brand-lockup" href="#api" aria-label="SynthDub — Cài đặt">
         <img class="brand-logo" src="../icons/synthdub-logo.svg" alt="">
         <span class="brand-name">SynthDub</span>
-      </div>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-context">Cài đặt</span>
+      </a>
       <div class="header-actions">
         <div class="theme-switch" id="themeSwitch" role="group" aria-label="Chủ đề giao diện">
           <button type="button" data-theme-choice="light" aria-label="Giao diện sáng">Sáng</button>
@@ -24,97 +26,180 @@
           <button type="button" data-theme-choice="system" aria-label="Theo giao diện hệ thống">Hệ thống</button>
         </div>
         <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
-        <button id="btnSave" type="button" class="button button-primary">Lưu cài đặt</button>
+        <button id="btnSave" type="button" class="button button-primary">Lưu thay đổi</button>
       </div>
     </header>
 
-    <div class="page-intro">
-      <h1>Cài đặt</h1>
-      <p>Quản lý kết nối, giọng đọc và nơi SynthDub hoạt động.</p>
-    </div>
+    <main>
+      <section class="page-intro" aria-labelledby="pageTitle">
+        <div>
+          <p class="eyebrow">WORKSPACE SETTINGS</p>
+          <h1 id="pageTitle">Thiết lập SynthDub</h1>
+          <p class="page-summary">Cấu hình theo từng lớp: kết nối server, provider dịch LLM, giọng đọc TTS và tùy chọn hiển thị.</p>
+        </div>
+        <div class="setup-flow" aria-label="Thứ tự thiết lập">
+          <span class="flow-step"><b>01</b> Server</span>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <span class="flow-step"><b>02</b> LLM</span>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <span class="flow-step"><b>03</b> TTS</span>
+        </div>
+      </section>
 
-    <div class="workspace">
-      <nav class="settings-nav" aria-label="Mục cài đặt">
-        <a href="#api">Kết nối API</a>
-        <a href="#voice">Giọng đọc</a>
-        <a href="#timing">Đồng bộ</a>
-        <a href="#sites">Trang hỗ trợ</a>
+      <nav id="settingsTabs" class="settings-tabs" role="tablist" aria-label="Nhóm cài đặt">
+        <button id="tabServer" class="settings-tab active" type="button" role="tab" aria-selected="true" aria-controls="api" tabindex="0" data-tab="api">
+          <span class="tab-index">01</span><span><strong>Kết nối</strong><small>Gateway server</small></span>
+        </button>
+        <button id="tabLlm" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="llm" tabindex="-1" data-tab="llm">
+          <span class="tab-index">02</span><span><strong>LLM</strong><small>Provider dịch</small></span>
+        </button>
+        <button id="tabTts" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="tts" tabindex="-1" data-tab="tts">
+          <span class="tab-index">03</span><span><strong>Giọng đọc</strong><small>TTS / voice</small></span>
+        </button>
+        <button id="tabPreferences" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="preferences" tabindex="-1" data-tab="preferences">
+          <span class="tab-index">04</span><span><strong>Tùy chọn</strong><small>Đồng bộ / trang</small></span>
+        </button>
       </nav>
 
-      <main class="settings-content">
-        <section id="api" class="settings-section" aria-labelledby="apiHeading">
-          <header class="section-heading">
-            <h2 id="apiHeading">Kết nối API</h2>
-            <p>LLM và TTS dùng chung Base URL cùng API key.</p>
+      <div class="settings-content">
+        <section id="api" class="settings-panel active" role="tabpanel" aria-labelledby="tabServer" tabindex="0" data-tab-panel>
+          <header class="panel-heading">
+            <div>
+              <p class="eyebrow">01 · GATEWAY</p>
+              <h2>Kết nối server</h2>
+              <p>Server loopback là gateway bắt buộc cho cả LLM và TTS. Pairing token xác thực extension với server.</p>
+            </div>
+            <span class="panel-badge badge-required">Bắt buộc</span>
           </header>
-          <div class="section-body">
-            <div class="field-grid">
-              <div class="field field-wide">
-                <label for="apiBaseUrl">Base URL</label>
-                <input type="url" id="apiBaseUrl" name="apiBaseUrl" value="https://api.xah.io/v1" autocomplete="url" spellcheck="false">
-                <p class="field-hint">Phải dùng HTTPS. Ví dụ: <code>https://api.xah.io/v1</code></p>
+
+          <div id="localConfigPanel" class="setup-card">
+            <input type="hidden" id="backendMode" value="server">
+            <div class="card-heading">
+              <div class="card-icon" aria-hidden="true">↔</div>
+              <div><h3>Gateway cục bộ</h3><p>Docker Compose mặc định dùng cổng <code>18765</code>.</p></div>
+              <span class="connection-chip"><i></i> Loopback</span>
+            </div>
+            <div class="form-grid server-grid">
+              <div class="field">
+                <label for="localBaseUrl">Server URL</label>
+                <input type="url" id="localBaseUrl" name="localBaseUrl" value="http://127.0.0.1:18765/v1" autocomplete="url" spellcheck="false">
+                <p class="field-hint">Địa chỉ gateway local; thường giữ mặc định này.</p>
               </div>
               <div class="field">
-                <label for="apiKey">API key dùng chung</label>
-                <input type="password" id="apiKey" name="apiKey" autocomplete="off" placeholder="Dán API key tại đây" spellcheck="false">
-              </div>
-              <div class="field">
-                <label for="translationModel">Model dịch & review</label>
-                <input type="text" id="translationModel" name="translationModel" value="deepseek-v4.1-flash" autocomplete="off" spellcheck="false">
+                <label for="localToken">Pairing token</label>
+                <div class="secret-input">
+                  <input type="password" id="localToken" name="localToken" autocomplete="off" placeholder="Dán token từ .env hoặc server logs" spellcheck="false">
+                  <button id="toggleLocalToken" class="reveal-button" type="button" aria-label="Hiện Pairing token" aria-pressed="false">Hiện</button>
+                </div>
+                <p class="field-hint">Chrome không tự đọc được `.env`; nhập token một lần tại đây.</p>
               </div>
             </div>
-            <p class="privacy-note">API key được lưu trong Chrome storage. Phụ đề và bản dịch được gửi tới gateway đã cấu hình.</p>
-            <div class="action-line">
-              <button id="btnTestApi" type="button" class="button button-secondary">Kiểm tra LLM API</button>
+            <div class="info-callout">
+              <span class="callout-mark" aria-hidden="true">i</span>
+              <p>Pairing token được lưu trong root <code>.env</code> (mode <code>0600</code>) và Docker volume. File này chỉ giữ token kết nối; LLM API key vẫn lưu riêng trong extension.</p>
+            </div>
+            <div class="action-row">
+              <button id="btnCheckLocalServer" type="button" class="button button-primary">Kiểm tra kết nối</button>
+              <span id="localServerStatus" class="inline-status" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </section>
+
+        <section id="llm" class="settings-panel" role="tabpanel" aria-labelledby="tabLlm" tabindex="0" data-tab-panel hidden>
+          <header class="panel-heading">
+            <div>
+              <p class="eyebrow">02 · TRANSLATION API</p>
+              <h2>Provider LLM</h2>
+              <p>Base URL, model ID và API key dùng cho dịch subtitle. Đây là cấu hình LLM — không phải cấu hình TTS.</p>
+            </div>
+            <span class="panel-badge badge-required">Cần để dịch</span>
+          </header>
+
+          <div class="setup-card llm-card">
+            <div class="form-grid">
+              <div class="field field-wide">
+                <label for="llmMode">Chế độ LLM</label>
+                <select id="llmMode" name="llmMode">
+                  <option value="disabled">Tắt LLM</option>
+                  <option value="openai-compatible">API tương thích OpenAI (custom provider)</option>
+                </select>
+                <p class="field-hint">Dùng chế độ custom để kết nối provider có API tương thích OpenAI.</p>
+              </div>
+              <div class="field">
+                <label for="llmBaseUrl">API Base URL</label>
+                <input type="url" id="llmBaseUrl" name="llmBaseUrl" placeholder="https://api.example.com/v1" autocomplete="url" spellcheck="false">
+                <p class="field-hint">Có thể nhập Base URL hoặc URL đầy đủ kết thúc bằng <code>/chat/completions</code>.</p>
+              </div>
+              <div class="field">
+                <label for="localTranslationModel">Model ID</label>
+                <div class="input-action">
+                  <input type="text" id="localTranslationModel" name="localTranslationModel" list="llmModelOptions" placeholder="Nhập hoặc chọn model ID" autocomplete="off" spellcheck="false">
+                  <datalist id="llmModelOptions"></datalist>
+                  <button id="btnLoadLlmModels" type="button" class="button button-secondary">Tải model</button>
+                </div>
+                <p id="llmModelsStatus" class="field-hint" role="status" aria-live="polite">Tải danh sách từ provider nếu hỗ trợ; nếu không, nhập model ID thủ công.</p>
+              </div>
+              <div class="field field-wide">
+                <label for="llmApiKey">API key <span class="label-optional">(nếu provider yêu cầu)</span></label>
+                <div class="secret-input">
+                  <input type="password" id="llmApiKey" name="llmApiKey" autocomplete="new-password" placeholder="Dán API key của provider" spellcheck="false">
+                  <button id="toggleLlmApiKey" class="reveal-button" type="button" aria-label="Hiện API key" aria-pressed="false">Hiện</button>
+                </div>
+                <p class="field-hint">Key được gửi qua gateway tới provider; không lưu trong server profile hoặc log.</p>
+              </div>
+            </div>
+
+            <div class="request-path" aria-label="Luồng request LLM">
+              <span>Extension</span><b aria-hidden="true">→</b><span>Gateway local</span><b aria-hidden="true">→</b><span>Provider LLM</span>
+            </div>
+            <p class="privacy-note">Base URL, model ID và key lưu trong Chrome storage của extension. Chrome storage không mã hóa; hãy bảo vệ browser profile.</p>
+            <div class="action-row action-row-primary">
+              <button id="btnSaveLlmConfig" type="button" class="button button-primary">Lưu cấu hình LLM</button>
+              <button id="btnTestApi" type="button" class="button button-secondary">Kiểm tra provider</button>
+              <span id="llmConfigStatus" class="inline-status" role="status" aria-live="polite"></span>
               <span id="apiStatus" class="inline-status" role="status" aria-live="polite"></span>
             </div>
           </div>
         </section>
 
-        <section id="voice" class="settings-section" aria-labelledby="voiceHeading">
-          <header class="section-heading">
-            <h2 id="voiceHeading">Giọng đọc</h2>
-            <p>Chọn model TTS và voice cho bản lồng tiếng.</p>
+        <section id="tts" class="settings-panel" role="tabpanel" aria-labelledby="tabTts" tabindex="0" data-tab-panel hidden>
+          <header class="panel-heading">
+            <div>
+              <p class="eyebrow">03 · AUDIO OUTPUT</p>
+              <h2>Giọng đọc TTS</h2>
+              <p>Chọn TTS model và voice được server cung cấp. Phần này độc lập với API key LLM.</p>
+            </div>
+            <span class="panel-badge badge-local">Server-side</span>
           </header>
-          <div class="section-body">
-            <div class="field-grid voice-fields">
-              <div class="field">
-                <label for="ttsModel">Model TTS</label>
-                <input type="text" id="ttsModel" name="ttsModel" list="ttsModelPresets" value="namth/grok-voice-latest" autocomplete="off" spellcheck="false">
-                <datalist id="ttsModelPresets">
-                  <option value="dungcsnd113/grok-tts-4k"></option>
-                  <option value="namth/grok-voice-latest"></option>
-                  <option value="Speakvela/ElevenLabs-TTS"></option>
-                </datalist>
+
+          <div id="voiceSettings" class="setup-card">
+            <div id="localVoicePanel">
+              <div class="card-heading">
+                <div class="card-icon" aria-hidden="true">♫</div>
+                <div><h3>Model và voice</h3><p>KorvaTTS tích hợp sẵn · 10 giọng nam/nữ · 44.1 kHz · hỗ trợ trộn Anh–Việt. Mặc định: <code>khanh_vy</code>.</p></div>
               </div>
-              <div class="field">
-                <label for="voice">Voice</label>
-                <div class="input-action">
-                  <select id="voice" name="voice">
-                    <option value="alloy">alloy</option>
-                    <option value="Ara">Ara</option>
-                    <option value="Eve">Eve</option>
-                    <option value="Leo">Leo</option>
-                    <option value="Rex">Rex</option>
-                    <option value="Sal">Sal</option>
-                    <option value="__custom__">Voice ID tùy chỉnh…</option>
-                  </select>
-                  <button id="btnPreviewVoice" type="button" class="button button-secondary">Nghe thử</button>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="localTtsModel">TTS model ID</label>
+                  <input type="text" id="localTtsModel" name="localTtsModel" list="ttsModelOptions" value="korvatts" autocomplete="off" spellcheck="false">
+                  <datalist id="ttsModelOptions"></datalist>
+                  <p class="field-hint">Mặc định là <code>korvatts</code> (tích hợp sẵn trên server). Chỉ sửa nếu dùng TTS endpoint ngoài.</p>
                 </div>
-                <div id="customVoiceWrap" class="custom-voice-wrap" hidden>
-                  <label for="customVoice">Voice ID tùy chỉnh</label>
-                  <input type="text" id="customVoice" autocomplete="off" spellcheck="false" placeholder="Nhập Voice ID của model">
+                <div class="field">
+                  <label for="localVoice">Voice ID</label>
+                  <div class="input-action">
+                    <select id="localVoice" name="localVoice" aria-describedby="localVoiceStatus">
+                      <option value="">Kiểm tra server để tải voice…</option>
+                    </select>
+                    <button id="btnPreviewLocalVoice" type="button" class="button button-secondary">Nghe thử</button>
+                  </div>
+                  <p id="localVoiceStatus" class="field-hint inline-status" role="status" aria-live="polite">Danh sách voice được tải từ TTS profile trên server.</p>
+                  <p class="field-hint">Tốc độ playback có thể được timeline fitter điều chỉnh tối đa 15%.</p>
                 </div>
-              </div>
-              <div class="field speed-field">
-                <label for="ttsSpeed">Tốc độ đọc <output id="ttsSpeedValue" for="ttsSpeed">1,20×</output></label>
-                <input type="range" id="ttsSpeed" name="ttsSpeed" value="1.2" min="0.7" max="1.5" step="0.05">
-                <p class="field-hint">TTS nhanh hơn mặc định; chỉnh lại nếu giọng nghe gấp.</p>
               </div>
             </div>
-            <p class="field-hint voice-hint">CKEY chưa công bố Voice ID riêng cho tiếng Việt. Có thể thử Ara, Eve, Leo, Rex, Sal trên Grok; với `namth/grok-voice-latest` và Speakvela, ngôn ngữ `vi` được gửi tự động.</p>
-            <div class="action-line">
-              <button id="btnCheckTtsApi" type="button" class="button button-secondary">Kiểm tra TTS API</button>
+            <div class="action-row">
+              <button id="btnCheckTtsApi" type="button" class="button button-secondary">Kiểm tra TTS qua server</button>
               <span id="ttsApiStatus" class="inline-status" role="status" aria-live="polite"></span>
             </div>
             <div class="preview-row">
@@ -124,44 +209,58 @@
           </div>
         </section>
 
-        <section id="timing" class="settings-section" aria-labelledby="timingHeading">
-          <header class="section-heading">
-            <h2 id="timingHeading">Đồng bộ</h2>
-            <p>Điều chỉnh độ dài câu dịch theo tốc độ giọng đọc.</p>
-          </header>
-          <div class="section-body timing-body">
-            <div class="field rate-field">
-              <label for="viSyllablesPerSec">Âm tiết mỗi giây</label>
-              <div class="rate-control">
-                <input type="number" id="viSyllablesPerSec" name="viSyllablesPerSec" value="3.8" min="1" max="8" step="0.01" inputmode="decimal">
-                <span>âm tiết/giây</span>
-              </div>
-              <p class="field-hint">Mặc định 3,8. Tăng nếu giọng đọc thực tế nhanh hơn; giảm nếu đọc chậm hơn.</p>
+        <section id="preferences" class="settings-panel" role="tabpanel" aria-labelledby="tabPreferences" tabindex="0" data-tab-panel hidden>
+          <header class="panel-heading">
+            <div>
+              <p class="eyebrow">04 · PLAYBACK & SITES</p>
+              <h2>Tùy chọn hoạt động</h2>
+              <p>Đồng bộ độ dài bản dịch và chọn website có thể dùng SynthDub.</p>
             </div>
-          </div>
-        </section>
-
-        <section id="sites" class="settings-section" aria-labelledby="sitesHeading">
-          <header class="section-heading">
-            <h2 id="sitesHeading">Trang hỗ trợ</h2>
-            <p>Chọn nơi nút thuyết minh được hiển thị.</p>
           </header>
-          <div class="section-body site-list">
-            <label class="site-row" for="siteCoursera">
-              <span class="site-details"><strong>Coursera</strong><small>www.coursera.org</small></span>
-              <input type="checkbox" id="siteCoursera" name="siteCoursera" checked>
-            </label>
-            <label class="site-row" for="siteYoutube">
-              <span class="site-details"><strong>YouTube</strong><small>www.youtube.com</small></span>
-              <input type="checkbox" id="siteYoutube" name="siteYoutube" checked>
-            </label>
-            <p class="field-hint site-hint">Tải lại tab video sau khi thay đổi lựa chọn.</p>
+          <div class="preferences-grid">
+            <section class="setup-card preference-card" aria-labelledby="timingHeading">
+              <div class="card-heading">
+                <div class="card-icon" aria-hidden="true">◷</div>
+                <div><h3 id="timingHeading">Đồng bộ lời thoại</h3><p>Tự hiệu chỉnh riêng theo voice dựa trên thời lượng audio đã tổng hợp.</p></div>
+              </div>
+              <div class="field rate-field">
+                <label for="viSyllablesPerSec">Tốc độ khởi tạo (âm tiết/giây)</label>
+                <div class="rate-control">
+                  <input type="number" id="viSyllablesPerSec" name="viSyllablesPerSec" value="3.3" min="1" max="8" step="0.01" inputmode="decimal">
+                  <span>âm tiết/giây</span>
+                </div>
+                <p class="field-hint">SynthDub học tốc độ riêng cho từng model/voice sau khi có đủ audio WAV. Đổi giá trị này sẽ đặt lại các hiệu chỉnh đã học.</p>
+              </div>
+              <div class="site-list">
+                <label class="site-row" for="fastTranslation">
+                  <span class="site-details"><strong>Chế độ dịch nhanh (Fast mode)</strong><small>Bỏ qua lượt review LLM phụ để giảm ~40–50% độ trễ dịch.</small></span>
+                  <input type="checkbox" id="fastTranslation" name="fastTranslation">
+                </label>
+              </div>
+            </section>
+            <section class="setup-card preference-card" aria-labelledby="sitesHeading">
+              <div class="card-heading">
+                <div class="card-icon" aria-hidden="true">◎</div>
+                <div><h3 id="sitesHeading">Trang hỗ trợ</h3><p>Chọn nơi nút thuyết minh được hiển thị.</p></div>
+              </div>
+              <div class="site-list">
+                <label class="site-row" for="siteCoursera">
+                  <span class="site-details"><strong>Coursera</strong><small>www.coursera.org</small></span>
+                  <input type="checkbox" id="siteCoursera" name="siteCoursera" checked>
+                </label>
+                <label class="site-row" for="siteYoutube">
+                  <span class="site-details"><strong>YouTube</strong><small>www.youtube.com</small></span>
+                  <input type="checkbox" id="siteYoutube" name="siteYoutube" checked>
+                </label>
+              </div>
+              <p class="field-hint">Tải lại tab video sau khi thay đổi lựa chọn.</p>
+            </section>
           </div>
         </section>
-      </main>
-    </div>
-  </div>
 
+      </div>
+    </main>
+  </div>
   <script src="../lib/config.js"></script>
   <script src="options.js"></script>
 </body>

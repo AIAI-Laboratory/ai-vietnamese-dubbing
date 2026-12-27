@@ -1,4 +1,4 @@
-/** Popup icon extension — chỉnh playback, captions và voice; API settings nằm ở Options. */
+/** Popup extension — chỉnh âm thanh, voice và phụ đề; model/provider nằm trong Cài đặt. */
 
 const DEFAULTS = {
   dubVolume: 1.0,
@@ -10,17 +10,28 @@ const DEFAULTS = {
   subtitleColor: 'white-black',
   subtitleOffsetX: 0,
   subtitleOffsetY: 0,
-  voice: 'alloy',
+  backendMode: 'server',
+  localBaseUrl: 'http://127.0.0.1:18765/v1',
+  localToken: '',
+  llmMode: 'disabled',
+  llmBaseUrl: '',
+  localTranslationModel: '',
+  localVoice: 'khanh_vy',
 };
 
 const $ = (id) => document.getElementById(id);
 
 async function getSettings() {
   const stored = await chrome.storage.local.get('settings');
-  return { ...DEFAULTS, ...(stored.settings || {}) };
+  const settings = { ...DEFAULTS, ...(stored.settings || {}) };
+  if (settings.localBaseUrl === 'http://127.0.0.1:8765/v1') {
+    settings.localBaseUrl = DEFAULTS.localBaseUrl;
+    await chrome.storage.local.set({ settings });
+  }
+  return settings;
 }
 
-/** Đọc bản hiện có, ghi đè đúng field trong `patch`, lưu lại nguyên object — giữ API key/giọng của options.js an toàn. */
+/** Chỉ cập nhật field cần thiết, giữ nguyên cấu hình provider và secrets. */
 async function saveFields(patch) {
   const stored = await chrome.storage.local.get('settings');
   const settings = { ...(stored.settings || {}), ...patch };
@@ -31,7 +42,7 @@ let dirty = false;
 
 function markDirty() {
   dirty = true;
-  $('btnSavePopup').textContent = 'Lưu thay đổi *';
+  $('btnSavePopup').textContent = 'Lưu *';
   $('popupSaveStatus').textContent = 'Có thay đổi chưa lưu.';
   $('popupSaveStatus').className = 'status-sm';
 }
@@ -62,12 +73,20 @@ async function loadControls() {
   $('subtitlePosition').value = s.subtitlePosition;
   $('subtitleSize').value = s.subtitleSize;
   $('subtitleColor').value = s.subtitleColor;
-  $('popupVoice').value = s.voice;
-  $('popupVoiceStatus').textContent = 'Nhập voice ID trong Cài đặt để đổi nhà cung cấp/giọng.';
+  $('backendBadge').textContent = 'SERVER';
+  $('backendBadge').className = 'mode-chip server';
+  $('popupVoice').value = s.localVoice || DEFAULTS.localVoice;
+  $('popupVoice').setAttribute('placeholder', 'Voice ID trên server');
+  $('popupVoiceStatus').textContent = '10 giọng KorvaTTS (khanh_vy, quang_huy, bao_kim...).';
   $('popupVoiceStatus').className = 'status-sm';
 }
 
 async function savePopup() {
+  const voice = $('popupVoice').value.trim();
+  if (!voice) {
+    setStatus($('popupSaveStatus'), 'Nhập Voice ID trước khi lưu.', false);
+    return;
+  }
   const button = $('btnSavePopup');
   button.disabled = true;
   try {
@@ -79,13 +98,13 @@ async function savePopup() {
       subtitlePosition: $('subtitlePosition').value,
       subtitleSize: $('subtitleSize').value,
       subtitleColor: $('subtitleColor').value,
-      voice: $('popupVoice').value,
+      localVoice: voice,
     });
     dirty = false;
-    button.textContent = 'Đã lưu thay đổi';
-    $('popupSaveStatus').textContent = 'Đã lưu. Tải lại tab video để áp dụng cỡ chữ hoặc giọng mới.';
+    button.textContent = 'Đã lưu';
+    $('popupSaveStatus').textContent = 'Đã lưu. Âm lượng & phụ đề áp dụng ngay cho tab đang mở.';
     $('popupSaveStatus').className = 'status-sm ok';
-    setTimeout(() => { button.textContent = 'Lưu thay đổi'; }, 2200);
+    setTimeout(() => { button.textContent = 'Lưu'; }, 2200);
   } finally {
     button.disabled = false;
   }
@@ -108,12 +127,13 @@ $('subtitlePosition').addEventListener('change', markDirty);
 $('subtitleSize').addEventListener('change', markDirty);
 $('subtitleColor').addEventListener('change', markDirty);
 $('popupVoice').addEventListener('change', markDirty);
+$('popupVoice').addEventListener('input', markDirty);
 
 $('btnResetSubPos').addEventListener('click', async () => {
   await saveFields({ subtitleOffsetX: 0, subtitleOffsetY: 0 });
   const btn = $('btnResetSubPos');
   const original = btn.textContent;
-  btn.textContent = 'Đã đặt lại — tải lại tab video để thấy';
+  btn.textContent = 'Đã đặt lại';
   $('popupSaveStatus').textContent = 'Đã đặt lại vị trí phụ đề.';
   $('popupSaveStatus').className = 'status-sm ok';
   setTimeout(() => { btn.textContent = original; }, 2500);
@@ -135,49 +155,117 @@ async function onClearCache() {
   let cleared = 0;
   for (const tab of tabs) {
     try {
-      await chrome.scripting.executeScript({
+      const results = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: () => new Promise((resolve) => {
           const req = indexedDB.deleteDatabase('local-ai-vi-dub');
-          req.onsuccess = () => resolve(true);
-          req.onerror = () => resolve(false);
-          req.onblocked = () => resolve(false);
+          let settled = false;
+          let blockedTimer = null;
+          const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            if (blockedTimer) clearTimeout(blockedTimer);
+            resolve(result);
+          };
+          req.onsuccess = () => finish(true);
+          req.onerror = () => finish(false);
+          req.onblocked = () => {
+            blockedTimer = setTimeout(() => finish(false), 1500);
+          };
         }),
       });
-      cleared++;
+      if (results?.some((item) => item.result === true)) cleared++;
     } catch (e) { /* tab có thể không cho inject (chrome://, extension page...) — bỏ qua */ }
   }
-  setStatus(status, `Đã xoá cache trên ${cleared}/${tabs.length} tab và glossary.`, cleared > 0 && glossary.ok);
+  const glossaryStatus = glossary.ok ? 'glossary đã xoá' : 'không xoá được glossary';
+  const allAudioCleared = cleared === tabs.length;
+  setStatus(status, `Audio cache đã xoá trên ${cleared}/${tabs.length} tab; ${glossaryStatus}.`, allAudioCleared && glossary.ok);
 }
 $('btnClearCache').addEventListener('click', onClearCache);
 
 $('btnOptions').addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+async function checkServerHealth(settings) {
+  const token = String(settings.localToken || '').trim();
+  if (!token) return { ok: false, message: 'Cần pairing token của server. Mở Cài đặt.' };
+
+  let base;
+  try {
+    const parsed = new URL(settings.localBaseUrl || DEFAULTS.localBaseUrl);
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port
+      || !['/v1', '/v1/'].includes(parsed.pathname) || parsed.username || parsed.password
+      || parsed.search || parsed.hash) {
+      return { ok: false, message: 'Server URL không hợp lệ. Sửa trong Cài đặt.' };
+    }
+    base = parsed.origin;
+  } catch {
+    return { ok: false, message: 'Server URL không hợp lệ. Sửa trong Cài đặt.' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(`${base}/health`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, message: 'Pairing token không khớp server. Kiểm tra trong Cài đặt.' };
+    }
+    if (response.status === 404) {
+      return { ok: false, message: 'Không tìm thấy /health trên cổng này; kiểm tra Server URL và Docker trong Cài đặt.' };
+    }
+    if (!response.ok) return { ok: false, message: `Server trả HTTP ${response.status}. Mở Cài đặt để kiểm tra.` };
+    const payload = await response.json();
+    if (payload?.ok !== true) return { ok: false, message: 'Server chưa báo trạng thái sẵn sàng.' };
+    const llmConfigured = settings.llmMode === 'openai-compatible'
+      && Boolean(String(settings.llmBaseUrl || '').trim())
+      && /^[A-Za-z0-9._:/+-]{1,120}$/.test(String(settings.localTranslationModel || '').trim());
+    if (payload.services?.llm === false && !llmConfigured) {
+      return { ok: false, message: 'Server/TTS đang chạy; hãy cấu hình LLM trong Cài đặt để bật dịch.' };
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error?.name === 'AbortError'
+        ? 'Server phản hồi quá thời gian. Mở Cài đặt để kiểm tra.'
+        : 'Chưa kết nối được server. Kiểm tra Docker/server và mở Cài đặt.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function main() {
   await loadControls();
 
   const statusEl = $('status');
   const stored = await chrome.storage.local.get('settings');
-  const s = stored.settings || {};
-
-  const missing = [];
-  if (!s.apiKey && !s.ttsApiKey) missing.push('Gateway API key');
-
+  const settings = { ...DEFAULTS, ...(stored.settings || {}) };
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const onSupportedPage = tab && SUPPORTED_PAGE_RE.test(tab.url || '');
 
-  if (missing.length) {
-    statusEl.textContent = 'Chưa cấu hình: ' + missing.join(', ') + '. Mở Cài đặt để thiết lập.';
+  if (!String(settings.localToken || '').trim()) {
+    statusEl.textContent = 'Cần pairing token của server. Mở Cài đặt.';
     statusEl.className = 'status err';
   } else if (!onSupportedPage) {
-    statusEl.textContent = 'Đã cấu hình. Mở một bài giảng Coursera hoặc video YouTube để dùng.';
+    statusEl.textContent = 'Mở video Coursera hoặc YouTube để dùng.';
     statusEl.className = 'status ok';
   } else {
-    statusEl.textContent = 'Sẵn sàng — bấm nút Thuyết minh tiếng Việt nổi trên video.';
-    statusEl.className = 'status ok';
+    statusEl.textContent = 'Đang kiểm tra server…';
+    statusEl.className = 'status';
+    const result = await checkServerHealth(settings);
+    statusEl.textContent = result.ok
+      ? 'Server sẵn sàng · bật thuyết minh trong video.'
+      : result.message;
+    statusEl.className = result.ok ? 'status ok' : 'status err';
   }
-
-
 }
 
-main();
+main().catch((error) => {
+  const statusEl = $('status');
+  statusEl.textContent = `Không tải được trạng thái: ${error?.message || String(error)}`;
+  statusEl.className = 'status err';
+});

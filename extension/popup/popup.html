@@ -3,86 +3,113 @@
 <head>
 <meta charset="utf-8">
 <title>SynthDub</title>
-<!-- External, không inline — CSP mặc định của MV3 (script-src 'self') chặn
-     mọi <script> viết thẳng trong HTML, dù cùng gói extension. -->
 <script src="../lib/theme.js"></script>
 <link rel="stylesheet" href="../ui/tokens.css">
 <link rel="stylesheet" href="../ui/components.css">
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="header">
+  <header class="header">
     <img class="sd-logo header-logo" src="../icons/synthdub-logo.svg" alt="">
     <span class="header-copy">
       <strong>SynthDub</strong>
       <small>English → Vietnamese</small>
     </span>
-  </div>
+    <span id="backendBadge" class="mode-chip server">SERVER</span>
+  </header>
 
-  <div id="status" class="status">Đang kiểm tra...</div>
+  <main>
+    <div id="status" class="status" role="status" aria-live="polite">Đang kiểm tra...</div>
 
-  <div class="p-section p-section-mix">
-    <div class="p-row"><span>Âm lượng thuyết minh</span><span class="p-val" id="dubVolumeVal"></span></div>
-    <input type="range" id="dubVolume" min="0" max="1" step="0.05" class="slider">
-    <div class="p-row"><span>Âm nền video gốc</span><span class="p-val" id="bedVolumeVal"></span></div>
-    <input type="range" id="bedVolume" min="0" max="1" step="0.05" class="slider">
-    <p class="p-hint">Âm nền giữ lại nhạc và tiếng động của video, tự hạ xuống mỗi khi giọng thuyết minh cất lời. Đặt về 0 để mute hẳn video gốc như trước.</p>
-  </div>
+    <section class="p-section" aria-labelledby="mixHeading">
+      <h2 id="mixHeading">Âm thanh</h2>
+      <div class="range-row">
+        <label for="dubVolume">Giọng lồng tiếng</label>
+        <output class="p-val" id="dubVolumeVal" for="dubVolume"></output>
+      </div>
+      <input type="range" id="dubVolume" min="0" max="1" step="0.05" class="slider">
+      <div class="range-row">
+        <label for="bedVolume">Âm nền gốc</label>
+        <output class="p-val" id="bedVolumeVal" for="bedVolume"></output>
+      </div>
+      <input type="range" id="bedVolume" min="0" max="1" step="0.05" class="slider">
+      <p class="p-hint">Âm nền tự giảm khi có thuyết minh. Đặt về 0 để tắt hẳn.</p>
+    </section>
 
-  <div class="p-section p-section-voice">
-    <div class="p-field">
-      <label for="popupVoice">Giọng đọc</label>
-      <input type="text" id="popupVoice" aria-label="Voice ID" placeholder="alloy">
+    <section class="p-section" aria-labelledby="voiceHeading">
+      <h2 id="voiceHeading">Giọng đọc</h2>
+      <input type="text" id="popupVoice" list="popupVoiceOptions" aria-label="Voice ID trên server" placeholder="khanh_vy" autocomplete="off" spellcheck="false">
+      <datalist id="popupVoiceOptions">
+        <option value="khanh_vy"></option>
+        <option value="bao_kim"></option>
+        <option value="ngoc_huyen"></option>
+        <option value="phuong_linh"></option>
+        <option value="quynh_nhu"></option>
+        <option value="gia_bao"></option>
+        <option value="hoang_nam"></option>
+        <option value="huu_dat"></option>
+        <option value="quang_huy"></option>
+        <option value="thanh_phong"></option>
+      </datalist>
+      <p id="popupVoiceStatus" class="p-hint"></p>
+    </section>
+
+    <section class="p-section" aria-labelledby="captionsHeading">
+      <h2 id="captionsHeading">Phụ đề</h2>
+      <label class="switch-row">
+        <span>Tiếng Việt</span>
+        <span class="switch"><input type="checkbox" id="subtitlesOn"><span class="switch-track"></span></span>
+      </label>
+      <label class="switch-row">
+        <span>Tiếng Anh gốc</span>
+        <span class="switch"><input type="checkbox" id="subtitlesEnOn"><span class="switch-track"></span></span>
+      </label>
+
+      <details class="advanced">
+        <summary>Tùy chỉnh hiển thị</summary>
+        <div class="p-field">
+          <label for="subtitlePosition">Vị trí</label>
+          <select id="subtitlePosition">
+            <option value="bottom">Dưới video</option>
+            <option value="top">Trên video</option>
+          </select>
+        </div>
+        <div class="p-field">
+          <label for="subtitleSize">Cỡ chữ</label>
+          <select id="subtitleSize">
+            <option value="small">Nhỏ</option>
+            <option value="medium">Vừa</option>
+            <option value="large">Lớn</option>
+          </select>
+        </div>
+        <div class="p-field">
+          <label for="subtitleColor">Màu</label>
+          <select id="subtitleColor">
+            <option value="white-black">Trắng / nền đen</option>
+            <option value="yellow-black">Vàng / nền đen</option>
+            <option value="black-white">Đen / nền trắng</option>
+          </select>
+        </div>
+        <p class="p-hint">Có thể kéo phụ đề trực tiếp trên video.</p>
+        <button type="button" id="btnResetSubPos" class="btn-sm">Đặt lại vị trí</button>
+      </details>
+    </section>
+
+    <details class="advanced data-section">
+      <summary>Dữ liệu</summary>
+      <button type="button" id="btnClearCache" class="btn-sm">Xoá cache phụ đề và audio</button>
+      <div id="cacheStatus" class="status-sm" role="status" aria-live="polite"></div>
+    </details>
+  </main>
+
+  <footer class="popup-footer">
+    <div id="popupSaveStatus" class="status-sm" role="status" aria-live="polite"></div>
+    <div class="footer-actions">
+      <button id="btnSavePopup" type="button" class="btn-primary">Lưu</button>
+      <button id="btnOptions" type="button" class="btn-secondary">Cài đặt</button>
     </div>
-    <div id="popupVoiceStatus" class="status-sm"></div>
-  </div>
-
-  <div class="p-section p-section-captions">
-    <label class="switch-row">
-      <span>Phụ đề tiếng Việt</span>
-      <span class="switch"><input type="checkbox" id="subtitlesOn"><span class="switch-track"></span></span>
-    </label>
-    <label class="switch-row">
-      <span>Phụ đề tiếng Anh (gốc)</span>
-      <span class="switch"><input type="checkbox" id="subtitlesEnOn"><span class="switch-track"></span></span>
-    </label>
-
-    <div class="p-field">
-      <label for="subtitlePosition">Vị trí</label>
-      <select id="subtitlePosition">
-        <option value="bottom">Dưới video</option>
-        <option value="top">Trên video</option>
-      </select>
-    </div>
-    <div class="p-field">
-      <label for="subtitleSize">Cỡ chữ</label>
-      <select id="subtitleSize">
-        <option value="small">Nhỏ</option>
-        <option value="medium">Vừa</option>
-        <option value="large">Lớn</option>
-      </select>
-    </div>
-    <div class="p-field">
-      <label for="subtitleColor">Màu</label>
-      <select id="subtitleColor">
-        <option value="white-black">Trắng / nền đen</option>
-        <option value="yellow-black">Vàng / nền đen</option>
-        <option value="black-white">Đen / nền trắng</option>
-      </select>
-    </div>
-    <p class="p-hint">Kéo trực tiếp ô phụ đề trên video tới vị trí muốn — nhấp đúp hoặc bấm nút dưới để đặt lại.</p>
-    <button type="button" id="btnResetSubPos" class="btn-sm">Đặt lại vị trí đã kéo</button>
-  </div>
-
-  <div class="p-section p-section-cache">
-    <button type="button" id="btnClearCache" class="btn-sm">Xoá cache bài đã thuyết minh</button>
-    <div id="cacheStatus" class="status-sm"></div>
-  </div>
-
-  <button id="btnSavePopup" type="button" class="btn-primary">Lưu thay đổi</button>
-  <div id="popupSaveStatus" class="status-sm" role="status" aria-live="polite"></div>
-  <button id="btnOptions" type="button" class="btn-secondary">Mở Cài đặt (API dịch &amp; TTS)</button>
-  <div class="hint">Vào một bài giảng Coursera rồi bấm nút <b>Thuyết minh tiếng Việt</b> nổi trên video. Đổi ở đây áp dụng cho tab đang mở sau khi tải lại trang.</div>
+    <p class="footer-note">Âm lượng &amp; phụ đề áp dụng ngay; đổi giọng cần tải lại hoặc đổi trong trình phát.</p>
+  </footer>
 
   <script src="popup.js"></script>
 </body>
